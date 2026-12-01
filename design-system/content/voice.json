@@ -1,5 +1,5 @@
 {
-  "$description": "How MPC is allowed to speak. These are not style preferences: MPC describes a pre-issuance financial product, and most of these exist because the wrong sentence is a compliance problem.",
+  "$description": "How MPC is allowed to speak. These are not style preferences: MPC describes mining RWA infrastructure to institutional readers, and most of these exist because the wrong sentence is a compliance problem.",
   "positioning": {
     "statement": {
       "en": "MPC is the mining RWA issuance standard infrastructure operating on blockchain."
@@ -27,7 +27,7 @@
     },
     {
       "claim": {
-        "en": "Not in issuance. Design & build stage."
+        "en": "Not ahead of its stage."
       },
       "instead": {
         "en": "Readiness is disclosed item by item, including what is only provisionally selected. Never write in the present tense about a stage not reached."
@@ -48,10 +48,10 @@
         "en": "State the stage in the same breath as the ambition."
       },
       "why": {
-        "en": "MPC has not issued. A sentence that reads as though it has is a misrepresentation, not enthusiasm."
+        "en": "A sentence that reads ahead of the actual stage is a misrepresentation, not enthusiasm."
       },
       "example": {
-        "en": "'Issuance Readiness — Design & Build Stage', not 'Now issuing'."
+        "en": "'Design & Build Stage', not 'Now live'."
       }
     },
     {

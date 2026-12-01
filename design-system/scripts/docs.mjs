@@ -140,9 +140,9 @@ writeFileSync(
 
 # Voice
 
-These rules are not style preferences. MPC describes a pre-issuance financial
-product, and most of what follows exists because the wrong sentence is a
-compliance problem, not a bad sentence.
+These rules are not style preferences. MPC describes mining RWA
+infrastructure to institutional readers, and most of what follows exists because the
+wrong sentence is a compliance problem, not a bad sentence.
 
 ## Positioning
 

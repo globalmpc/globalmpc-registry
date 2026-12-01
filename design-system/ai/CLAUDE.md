@@ -42,7 +42,7 @@ Claims we do not make:
 
 - Not a technology platform. Instead: Four operated layers — resource, structuring, tokenization, capital markets — as one standard stack.
 - Not a single mine deal. Instead: Infrastructure that standardises verification across the mining-asset lifecycle. Any single project is a case, not the business.
-- Not in issuance. Design & build stage. Instead: Readiness is disclosed item by item, including what is only provisionally selected. Never write in the present tense about a stage not reached.
+- Not ahead of its stage. Instead: Readiness is disclosed item by item, including what is only provisionally selected. Never write in the present tense about a stage not reached.
 - Not an offering or a solicitation. Instead: Institutional review briefs, due-diligence packages, and meetings. The disclaimer travels with every request surface.
 
 Tone:
