@@ -1,12 +1,12 @@
 {
   "repository": "mustcompany/globalmpc-designsystem",
-  "commit": "4b96172bdb19e2cd67743d88fb6be6530b330f3a",
+  "commit": "0ce8534845cc11fc0c0518601ee70fc99527aa88",
   "version": "0.3.0",
   "scope": "Canonical token/rule sources and generated outputs; local package metadata and artwork infrastructure are preserved.",
   "localOverride": "Preserve Registry’s existing country-neutral reference-case and steppe-token wording; generated documentation retains those overrides.",
   "files": {
     "ai/CLAUDE.md": {
-      "sha256": "8fe6f60ce0caae857689abcd7d85dcc8e6685cb1175f7953758f97497522b42d"
+      "sha256": "83dda0e86aa13fb832fbe491c9218f08b9e43c70e959c6def222a0c3dd8226c9"
     },
     "content/logo.json": {
       "sha256": "91299ae93ba22a503e1fad6755ff11672ba0df87c6d77aaa7d48686b711337ee"
@@ -15,7 +15,7 @@
       "sha256": "f6d182afe9b857737456022f53c7a204bab9b01de1dca3f73a67899fd130ca4c"
     },
     "content/voice.json": {
-      "sha256": "3bfefc4b4a19d112baef4531ee60d6c80d5a1ec4acd398684a4e2d3e3481f16c"
+      "sha256": "4d10c05b56bb893ffc95323089a8c2bc86ea8e499704439916794d8788a7e797"
     },
     "css/utilities.css": {
       "sha256": "eae941c281e36afa7b5e152f09130a6b7e445617b13983203e1287b978379f34"
@@ -51,7 +51,7 @@
       "sha256": "2619ac5c6380089f3ba551a14b8adf0922d0f98111fd8feecd3143171623aa86"
     },
     "docs/voice.md": {
-      "sha256": "fc9146cb6fc27f7fcf400f6ffbcb8a31db1a71593efe0886b63485615822c1a0"
+      "sha256": "d22493861d7f74f601f31db68e88a350d96bd79fe52bde37056fec4606d0add7"
     },
     "lib/color.mjs": {
       "sha256": "4a7802e8454e6bff678e31e446fbc88435cc3ebc0c93656d4c2d6898b2e82622"
@@ -63,7 +63,7 @@
       "sha256": "c5cee0f772ed85e341c0c50f9865939a559ca7217a83fee6b8e93da60710be28"
     },
     "scripts/docs.mjs": {
-      "sha256": "f4b1330dc8003b9320e96dc95e71601c347caa0e2f5dae43ebbfbfecbd79db0b"
+      "sha256": "cfa242f470ac76e74b6f0c101c287bae869c9cd280e27a59dc18c0856920ddde"
     },
     "tokens/color.json": {
       "sha256": "b089775d9be203f676d83382fcbf44aa85aa064eb75548c670ca3020b4efbdae"

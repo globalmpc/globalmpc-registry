@@ -2,9 +2,9 @@
 
 # Voice
 
-These rules are not style preferences. MPC describes a pre-issuance financial
-product, and most of what follows exists because the wrong sentence is a
-compliance problem, not a bad sentence.
+These rules are not style preferences. MPC describes mining RWA
+infrastructure to institutional readers, and most of what follows exists because the
+wrong sentence is a compliance problem, not a bad sentence.
 
 ## Positioning
 
@@ -18,16 +18,16 @@ compliance problem, not a bad sentence.
 | --- | --- |
 | **Not a technology platform.** | Four operated layers — resource, structuring, tokenization, capital markets — as one standard stack. |
 | **Not a single mine deal.** | Infrastructure that standardises verification across the mining-asset lifecycle. Any single project is a case, not the business. |
-| **Not in issuance. Design & build stage.** | Readiness is disclosed item by item, including what is only provisionally selected. Never write in the present tense about a stage not reached. |
+| **Not ahead of its stage.** | Readiness is disclosed item by item, including what is only provisionally selected. Never write in the present tense about a stage not reached. |
 | **Not an offering or a solicitation.** | Institutional review briefs, due-diligence packages, and meetings. The disclaimer travels with every request surface. |
 
 ## Tone rules
 
 ### State the stage in the same breath as the ambition.
 
-MPC has not issued. A sentence that reads as though it has is a misrepresentation, not enthusiasm.
+A sentence that reads ahead of the actual stage is a misrepresentation, not enthusiasm.
 
-> Example: 'Issuance Readiness — Design & Build Stage', not 'Now issuing'.
+> Example: 'Design & Build Stage', not 'Now live'.
 
 ### Every figure is verifiable or it does not appear.
 
