@@ -184,6 +184,11 @@ The caller guard takes effect when this workflow revision is used; the durable
 manager guard requires publishing the updated generated workflow to `release`.
 Neither guard retroactively cancels old runs that started without concurrency.
 
+To verify private Registry main without a new push, open **Actions → Quality Check**
+and run the workflow on `main`. The manual run compares migrations with the
+selected commit's first parent. The GitHub Manager release supplies the reusable
+jobs, including Sonar’s coverage prerequisite.
+
 ### Coverage lock namespace
 
 `pnpm test:coverage` first runs the real-Vitest lock-isolation regression, then

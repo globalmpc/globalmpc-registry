@@ -10,6 +10,10 @@ packageExtensions:
     peerDependencies:
       typescript: "6.0.3"
 
+# Keep viem on the patched ws release until it updates its exact dependency.
+overrides:
+  "viem>ws": "8.23.1"
+
 # GHSA-mrhx-c7xc-m3w5 (zod < 4.6.6: memory exhaustion from issue accumulation on large
 # arrays). The only vulnerable copy is zod 3.25.76, pinned by @chainlink/cre-sdk 1.23.0,
 # whose zod 3 API (`z.function().args()`) zod 4 removed, so it cannot be overridden. The
