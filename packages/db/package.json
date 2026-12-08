@@ -15,7 +15,7 @@
     "rollback-check": "tsx src/rollback-check-cli.ts"
   },
   "dependencies": {
-    "postgres": "^4.1.1",
+    "postgres": "^4.2.0",
     "@mpc/policy": "workspace:*",
     "@mpc/canonical": "workspace:*",
     "@mpc/domain": "workspace:*"

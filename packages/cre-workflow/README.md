@@ -1,6 +1,6 @@
 # `@mpc/cre-workflow` — Registry → Chainlink CRE proof of concept
 
-A TypeScript Chainlink CRE workflow built on the official `@chainlink/cre-sdk` **1.23.0**
+A TypeScript Chainlink CRE workflow built on the official `@chainlink/cre-sdk` **1.24.0**
 (pinned). It uses the Cron, HTTP, consensus, signed-report and EVM capabilities. The allowlisted chains are BSC Testnet (97), local Anvil (31337) and opBNB testnet (5611); mismatched chain/name pairs and every other chain are rejected. A registered chain selector does not establish CRE DON capability availability.
 It runs on a CRE DON, not on our servers, so it lives under `packages/` as a deployable
 artifact (see the placement rule in `CONTRIBUTING.md`). Request and report shapes come
@@ -139,8 +139,9 @@ decimal strings except `status`, a JSON integer:
  bytes32 contentHash, uint64 observedAt, uint64 validUntil, uint64 sequence, uint8 status)
 ```
 
-This static tuple encodes to 288 bytes, as `contracts/src/RegistryStatusReceiver.sol`
-requires. `recordId = keccak256(UTF8("mpc-registry:project:" + publicKey))`. Chain, receiver
+The observation encodes to 288 bytes. The workflow appends its configured `workflowEpoch`
+as a tenth ABI word and signs the full 320-byte receiver payload. Read the epoch from the
+proxy after binding the workflow and refresh the configuration after rotation or resume. `recordId = keccak256(UTF8("mpc-registry:project:" + publicKey))`. Chain, receiver
 and record identity must equal the configuration before signing; the content hash must be
 nonzero lowercase hex; `0 < validUntil − observedAt ≤ ttlSeconds ≤ 3600`. Status values
 1–5 are passed through unchanged and never invented: 1=current observation,
@@ -148,6 +149,12 @@ nonzero lowercase hex; `0 < validUntil − observedAt ≤ ttlSeconds ≤ 3600`. 
 the API. `validUntil` is a transport deadline, not a licence or professional-approval expiry.
 
 The official chain-selectors registry pins Anvil to `7759470850252068959` and opBNB testnet 5611 to `13274425992935471758`. The EVM client uses the selector for the validated chain/name pair.
+
+### Batch commitments
+
+Set `anchorTriggerSigner` to the authorized EVM address and `schedule` to an empty string
+for HTTP-only delivery and provide the Registry commitment endpoint as `batchLookupUrl`. The trigger takes a batch ID and CRE reads the persisted commitment before signing with a bounded lifetime. Project observation settings `publicKey` and `reportUrl` are optional in this mode. The workflow validates the batch fields, chain, receiver and epoch
+before signing. The Receiver accepts status observations and batch commitments independently.
 
 ### Idempotency key
 

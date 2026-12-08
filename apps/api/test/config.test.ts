@@ -20,6 +20,20 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...env, CRE_CHAIN_ID: "0x61" })).toThrow(ConfigError);
   });
 
+  it("routes CRE batches to BSC testnet without changing the Registry wallet chain", () => {
+    expect(loadConfig({ ...VALID, CHAIN_ID: "5611", ANCHOR_SUBMISSION_CHAIN_ID: "97" }))
+      .toMatchObject({ chainId: 5611, anchorChainId: 97 });
+    expect(loadConfig(VALID).anchorChainId).toBe(31337);
+    expect(() => loadConfig({ ...VALID, CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "97" })).toThrow(/mainnet deployment/);
+  });
+
+  it("defaults Anchor mutations to enabled and parses their shutdown flag", () => {
+    expect(loadConfig(VALID).anchorSubmissionsEnabled).toBe(true);
+    expect(loadConfig({ ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "true" }).anchorSubmissionsEnabled).toBe(true);
+    expect(loadConfig({ ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "false" }).anchorSubmissionsEnabled).toBe(false);
+    expect(() => loadConfig({ ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "off" })).toThrow(ConfigError);
+  });
+
   it("parses valid environment variables", () => {
     const config = loadConfig(VALID);
     expect(config.port).toBe(3001);

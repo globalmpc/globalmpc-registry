@@ -44,10 +44,11 @@ interface ChainProfile {
   readonly blockIntervalMs: number;
 }
 
-const PROFILES: Readonly<Record<SupportedChainId, ChainProfile>> = {
+const PROFILES: Readonly<Record<SupportedChainId | 97, ChainProfile>> = {
   // BSC fast finality: safe and finalized trail the head by about one block (measured
   // 2026-10-29), so the tag costs nothing and covers a reorg past 12 blocks. Not OP-stack: no
   // L1 data fee. Blocks measured at 0.45 s.
+  97: { finalityTag: "finalized", l1DataFee: false, blockIntervalMs: 450 },
   [BSC_MAINNET_CHAIN_ID]: { finalityTag: "safe", l1DataFee: false, blockIntervalMs: 450 },
   // opBNB testnet: 0.25 s blocks, so `ANCHOR_CONFIRMATIONS=12` is 3 s. The safe head — blocks
   // whose batch is posted on BSC — trailed by ~50 blocks (~13 s) when measured. Every receipt

@@ -1,6 +1,7 @@
+import { createCreTrigger } from "./cre-trigger.js";
 import postgres from "postgres";
 import {
-  loadAnchorConfig,
+  loadWorkerAnchorConfig,
   missingContractCode,
   rpcChainMismatch,
   unansweredFinalityTag,
@@ -14,8 +15,10 @@ import {
   registerAnchorContract,
   shouldBackOff,
   stepOnce,
+  stepCreOnce,
 } from "./anchor-submitter.js";
 import {
+  readCreReceiverBinding,
   contractHasCode,
   createViemChainClient,
   rpcAnswersBlockTag,
@@ -40,9 +43,9 @@ function emit(record: Record<string, unknown>): void {
   console.log(JSON.stringify(record));
 }
 
-function loadConfig(): ReturnType<typeof loadAnchorConfig> {
+function loadConfig(): ReturnType<typeof loadWorkerAnchorConfig> {
   try {
-    return loadAnchorConfig(process.env);
+    return loadWorkerAnchorConfig(process.env);
   } catch (error) {
     process.stderr.write(`${String(error instanceof Error ? error.message : error)}\n`);
     process.exit(1);
@@ -103,7 +106,7 @@ const chain = createViemChainClient({
   rpcUrl: config.rpcUrl,
   chainId: config.chainId,
   contractAddress: config.contractAddress as `0x${string}`,
-  signerPrivateKey: config.signerPrivateKey,
+  ...(config.signerPrivateKey ? { signerPrivateKey: config.signerPrivateKey } : {}),
   logLookbackBlocks: config.logLookbackBlocks,
 });
 
@@ -114,7 +117,7 @@ const chain = createViemChainClient({
  * so that configuration stands as a marker that "the proposal path is not ready".
  */
 const safe =
-  config.safeAddress && config.safeServiceUrl
+  config.safeAddress && config.safeServiceUrl && config.signerPrivateKey
     ? createSafeClient({
         serviceUrl: config.safeServiceUrl,
         chainId: config.chainId,
@@ -137,11 +140,11 @@ emit({
   chainId: config.chainId,
   contractAddress: config.contractAddress,
   // The address is public. The private key is never printed anywhere.
-  signer: signerAddress(config.signerPrivateKey),
+  signer: config.signerPrivateKey ? signerAddress(config.signerPrivateKey) : null,
   confirmationDepth: config.confirmationDepth,
   finalityTag: config.finalityTag,
   // Whether this chain allows direct EOA submission. Otherwise only Safe proposals are created.
-  submissionMode: eoaSubmissionAllowed(config.chainId, config.eoaAllowedChainIds)
+  submissionMode: config.creTrigger ? "cre" : eoaSubmissionAllowed(config.chainId, config.eoaAllowedChainIds)
     ? "eoa"
     : config.safeAddress
       ? "safe_proposal"
@@ -259,13 +262,27 @@ async function settleChainMoves(): Promise<void> {
   clearTimeout(timer);
 }
 
+const creConfig = config.creTrigger;
+let bindingRetryAfter = 0;
+const prepareCreTrigger = creConfig && (async () => {
+  if (Date.now() < bindingRetryAfter) return undefined;
+  try {
+    const binding = await readCreReceiverBinding(config.rpcUrl, config.contractAddress as `0x${string}`);
+    return createCreTrigger({ ...creConfig, ...binding });
+  } catch (error) {
+    bindingRetryAfter = Date.now() + 15_000;
+    throw error;
+  }
+});
 await warnOtherChainsInFlight(config.chainId, config.reorgWatchMs);
 
 while (running) {
   try {
     await extendWatchedRows();
-    carryOutChainMoves();
-    const result = await stepOnce(sql, chain, config, emit, safe);
+    if (!prepareCreTrigger) carryOutChainMoves();
+    const result = prepareCreTrigger
+      ? await stepCreOnce(sql, chain, config, emit, prepareCreTrigger)
+      : await stepOnce(sql, chain, config, emit, safe);
 
     // Emit the signal even when the queue is empty — its purpose is to tell "nothing to submit"
     // apart from "worker is dead".

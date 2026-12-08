@@ -4,6 +4,7 @@ import type { z } from "zod";
 import type { AppConfig } from "../config.js";
 
 const abi = parseAbi([
+  "function isObservationFresh(bytes32 recordId) view returns (bool)",
   "function getState(bytes32 recordId) view returns ((uint256 chainId, address receiver, bytes32 recordId, uint64 registryVersion, bytes32 contentHash, uint64 observedAt, uint64 validUntil, uint64 sequence, uint8 status))",
 ]);
 
@@ -29,7 +30,19 @@ export async function inspectCreDelivery(
       registryVersion: current.registryVersion.toString(), observedAt: current.observedAt.toString(),
       validUntil: current.validUntil.toString(), sequence: current.sequence.toString() });
     const matched = (Object.keys(expected) as (keyof typeof expected)[]).every(key => expected[key] === report[key]);
-    return { state: matched ? "matched" : "different", checkedAt, report, fresh: BigInt(report.validUntil) > block.timestamp };
+    let fresh: boolean | null = false;
+    if (BigInt(report.validUntil) > block.timestamp) {
+      try {
+        fresh = await client.readContract({
+          address: expected.receiver as Address, abi, functionName: "isObservationFresh",
+          args: [expected.recordId as Hex], blockNumber: block.number,
+        });
+      } catch {
+        // Historical receivers lack this read. Provider failures also leave freshness unknown.
+        fresh = null;
+      }
+    }
+    return { state: matched ? "matched" : "different", checkedAt, report, fresh };
   } catch {
     // RPC URLs and provider errors can carry credentials. Unavailable never means not delivered.
     return { state: "unavailable", ...unknown };

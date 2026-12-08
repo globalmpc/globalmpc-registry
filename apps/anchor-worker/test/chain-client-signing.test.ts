@@ -106,6 +106,23 @@ it("does not sign or send a transaction when simulation rejects it", async () =>
   expect(rpc.getTransactionCount).not.toHaveBeenCalled();
   expect(rpc.sendRawTransaction).not.toHaveBeenCalled();
 });
+it.each([
+  { paused: true, submittedAt: 0n, stillPaused: true, eligible: true },
+  { paused: false, submittedAt: 0n, stillPaused: true, eligible: false },
+  { paused: true, submittedAt: 10n, stillPaused: true, eligible: false },
+  { paused: true, submittedAt: 0n, stillPaused: false, eligible: false },
+])("checks the old Receiver at finality before CRE cutover %#", async ({ paused, submittedAt, stillPaused, eligible }) => {
+  const chain = createViemChainClient(options);
+  rpc.getBlock.mockResolvedValue({ number: 99n });
+  rpc.readContract.mockResolvedValueOnce(paused)
+    .mockResolvedValueOnce({ submittedAt, root: `0x${"0".repeat(64)}` })
+    .mockResolvedValueOnce(stillPaused);
+  expect(await chain.canMoveCreBatch!(input.batchId, options.contractAddress)).toBe(eligible);
+  expect(rpc.getBlock).toHaveBeenCalledWith({ blockTag: "finalized" });
+  expect(rpc.readContract).toHaveBeenNthCalledWith(1, expect.objectContaining({ functionName: "paused", blockNumber: 99n }));
+  expect(rpc.readContract).toHaveBeenNthCalledWith(2, expect.objectContaining({ functionName: "getBatch", blockNumber: 99n }));
+});
+
 it("reconciles existing batches from a chunked event search on the contract it is asked about", async () => {
   const chain = createViemChainClient(options);
   const other = `0x${"dd".repeat(20)}`;
@@ -115,12 +132,15 @@ it("reconciles existing batches from a chunked event search on the contract it i
   }));
   rpc.readContract
     .mockResolvedValueOnce({ submittedAt: 0n })
-    .mockResolvedValue({ submittedAt: 1n, root: "0xABC" });
+    .mockResolvedValue({ submittedAt: 1n, root: "0xABC", manifestHash: "0xDEF", recordCount: 2 });
   expect(await chain.anchoredBatch(input.batchId, other)).toBeNull();
-  rpc.getLogs.mockResolvedValue([{ transactionHash: "0xDEF" }]);
+  rpc.getLogs.mockResolvedValue([{ transactionHash: "0xDEF", args: { schemaVersion: "1" } }]);
   expect(await chain.anchoredBatch(input.batchId, other)).toEqual({
     root: "0xabc",
+    manifestHash: "0xdef",
+    recordCount: 2,
     txHash: "0xdef",
+    schemaVersion: "1",
   });
   // Both reads go to the contract asked about, not the configured one.
   expect(rpc.readContract).toHaveBeenLastCalledWith(expect.objectContaining({ address: other }));
@@ -133,7 +153,7 @@ it("throws when the log search cannot be finished, instead of reporting the hash
   // A refused range or a rate limit is not proof of absence; the caller waits and asks again.
   const chain = createViemChainClient(options);
   rpc.getBlock.mockResolvedValue({ timestamp: 10n });
-  rpc.readContract.mockResolvedValue({ submittedAt: 1n, root: "0xABC" });
+  rpc.readContract.mockResolvedValue({ submittedAt: 1n, root: "0xABC", manifestHash: "0xDEF", recordCount: 2 });
   rpc.getBlockNumber.mockResolvedValue(100n);
   rpc.getLogs.mockRejectedValue(new Error("429 Too Many Requests"));
   await expect(chain.anchoredBatch(input.batchId, options.contractAddress)).rejects.toThrow("429");
@@ -144,6 +164,8 @@ it("throws when the log search cannot be finished, instead of reporting the hash
   rpc.getBlock.mockResolvedValue({ timestamp: 10n });
   await expect(chain.anchoredBatch(input.batchId, options.contractAddress)).resolves.toEqual({
     root: "0xabc",
+    manifestHash: "0xdef",
+    recordCount: 2,
     txHash: null,
   });
   expect(rpc.getLogs).toHaveBeenLastCalledWith(expect.objectContaining({ fromBlock: 0n }));

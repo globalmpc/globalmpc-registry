@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type postgres from "postgres";
 import type { FastifyInstance } from "fastify";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
@@ -70,6 +70,44 @@ describeDb("destination-bound CRE report observations", () => {
     method: "POST", url: `/api/v1/projects/${projectId}/cre-reports`,
     headers: { authorization: `Bearer ${auth}`, "idempotency-key": key },
     payload: { publicKey, chainId: String(loadConfig(testEnv()).chainId), receiver, ttlSeconds: "300", ...payload },
+  });
+
+  it("returns only reserved public commitment fields for the exact Receiver", async () => {
+    const batchRowId = randomUUID();
+    const txId = randomUUID();
+    const batchId = `0x${"a1".repeat(32)}`;
+    const root = `0x${"b2".repeat(32)}`;
+    const manifestHash = `0x${"c3".repeat(32)}`;
+    await fx.sql`
+      INSERT INTO chain.anchor_batches (id, project_id, batch_id, merkle_root, manifest_hash,
+        manifest_object_key, schema_version, record_count)
+      VALUES (${batchRowId}, ${fx.projectA}, ${batchId}, ${root}, ${manifestHash}, 'private-fixture-key', '1', 2)
+    `;
+    await fx.sql`
+      INSERT INTO chain.transactions (id, batch_id, intent_key, chain_id, state)
+      VALUES (${txId}, ${batchRowId}, ${`anchor:${batchId}`}, ${loadConfig(testEnv()).anchorChainId}, 'created')
+    `;
+    const token = "t".repeat(43);
+    const lookupHash = createHash("sha256").update(token).digest("hex");
+    const lookup = (address = receiver, credential: string | null = token) => app.inject({
+      method: "GET", url: `/api/v1/public/cre-batches/${batchId}/${address}`,
+      headers: credential ? { authorization: `Bearer ${credential}` } : {},
+    });
+    expect((await lookup()).statusCode).toBe(404);
+    await fx.sql`
+      UPDATE chain.transactions SET attempts=1, contract_address=${receiver},
+        retry_after=now() - interval '1 minute', cre_lookup_until=now() + interval '10 minutes',
+        cre_lookup_hash=${lookupHash} WHERE id=${txId}
+    `;
+    expect((await lookup(receiver, null)).statusCode).toBe(404);
+    expect((await lookup(receiver, "z".repeat(43))).statusCode).toBe(404);
+    const reserved = await lookup();
+    expect(reserved.statusCode, reserved.body).toBe(200);
+    expect(reserved.headers["cache-control"]).toBe("no-store");
+    expect(reserved.json()).toEqual({ batchId, root, manifestHash, recordCount: 2, schemaVersion: 1 });
+    expect((await lookup(`0x${"34".repeat(20)}`)).statusCode).toBe(404);
+    await fx.sql`UPDATE chain.transactions SET cre_lookup_until=now() - interval '1 second' WHERE id=${txId}`;
+    expect((await lookup()).statusCode).toBe(404);
   });
 
   it("uses a separate CRE97 destination without changing the project's anchor chain", async () => {

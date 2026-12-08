@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.28;
 
-/// @dev The contracts of spec 08 §8.1 other than `RegistryAnchorV1`.
+/// @dev The contracts of spec 08 §8.1 other than `RegistryAnchor`.
 ///
 /// **The interfaces in this file are not to be implemented or deployed.** Per OD-05 the first
 /// deployment is RegistryAnchor alone; the rest ship as separate releases after each passes its

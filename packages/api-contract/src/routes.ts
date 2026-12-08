@@ -1,3 +1,4 @@
+import { creBatchCommitment, creBatchLookupParams } from "./cre.js";
 import { createProjectAnchorBatchRequest, createdProjectAnchorBatch, signedReviewExport } from "./resources.js";
 import { readinessPolicyOptions } from "./resources.js";
 import { uploadCreationResult } from "./resources.js";
@@ -187,6 +188,7 @@ export interface RouteDefinition {
   readonly operationId: string;
   /** Whether this is an unauthenticated public route (§7.1). */
   readonly public: boolean;
+  readonly securityScheme?: "creLookupToken";
   /** Mutations require Idempotency-Key. */
   readonly mutation: boolean;
   /** Versioned resource mutations require If-Match. */
@@ -1869,6 +1871,20 @@ export const ROUTES: readonly RouteDefinition[] = [
   },
 
   // --- Public (unauthenticated) -----------------------------------------------------
+  {
+    method: "get",
+    path: "/api/v1/public/cre-batches/{batchHash}/{receiver}",
+    summary: "Read a reserved Registry batch commitment for CRE signing",
+    operationId: "getCreBatchCommitment",
+    securityScheme: "creLookupToken",
+    public: false,
+    mutation: false,
+    requiresIfMatch: false,
+    action: null,
+    implemented: true,
+    paramsSchema: creBatchLookupParams,
+    responseSchema: creBatchCommitment,
+  },
   {
     method: "get",
     path: "/api/v1/public/registries/{registryType}",
