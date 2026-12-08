@@ -56,6 +56,28 @@ describe("CRE workspace", () => {
     expect(await screen.findByText("Receiver matches this report")).toBeDefined();
     expect(screen.getByText(/no fresh observation/)).toBeDefined();
   });
+  it("distinguishes unknown receiver freshness from a stale observation", async () => {
+    await mount({
+      [`GET ${url}`]: { ...workspace(), reports: [{ id: reportId, report }] },
+      [`GET ${url}/${reportId}/delivery`]: { state: "matched", checkedAt: "1700000300", report, fresh: null },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Check receiver" }));
+    expect(await screen.findByText(/freshness could not be verified/)).toBeDefined();
+    expect(screen.queryByText(/no fresh observation/)).toBeNull();
+  });
+  it("requires a valid receiver epoch before downloading workflow settings", async () => {
+    await mount({ [`GET ${url}`]: workspace() });
+    await screen.findByText("opBNB testnet (5611)");
+    fireEvent.change(screen.getByLabelText("Receiver contract address"), { target: { value: report.receiver } });
+    const download = screen.getByRole("button", { name: "Download workflow configuration" });
+    expect(download.hasAttribute("disabled")).toBe(true);
+    const epoch = screen.getByLabelText("Receiver workflow epoch");
+    fireEvent.change(epoch, { target: { value: "0" } });
+    expect(download.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/Enter the positive workflow epoch/)).toBeDefined();
+    fireEvent.change(epoch, { target: { value: "3" } });
+    expect(download.hasAttribute("disabled")).toBe(false);
+  });
   it("does not fetch protected data while signed out", async () => {
     auth.token = null; const calls = await mount({});
     expect(screen.getByText(/Sign in to view/)).toBeDefined(); expect(calls).toHaveLength(0);

@@ -19,7 +19,7 @@
 #
 # Alpine (musl) keeps the base small. The lockfile already carries the `*-musl` optional
 # binaries (Next SWC, sharp, rollup, esbuild); a new native dependency must ship one too.
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS deps
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS deps
 
 WORKDIR /repo
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH
@@ -60,7 +60,7 @@ FROM deps AS web-build
 RUN pnpm --filter @mpc/web build
 
 # Keep the LGTM SDK pinned and isolated from pnpm workspace dependencies.
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS otel
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS otel
 WORKDIR /opt/otel
 COPY etc/otel/package.json etc/otel/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
@@ -69,7 +69,7 @@ RUN chmod -R a+rX,go-w /opt/otel && chmod 755 /opt/otel/otel-wrapper.sh \
  && node --check runtime.cjs && node --check otel-console-bridge.cjs && node --check register.mjs && sh -n otel-wrapper.sh
 
 # --- Runtime --------------------------------------------------------------------
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runtime
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runtime
 
 WORKDIR /repo
 ENV NODE_ENV=production

@@ -4,6 +4,7 @@ import {
   encodeFunctionData,
   http,
   keccak256,
+  parseAbi,
   serializeTransaction,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -114,7 +115,7 @@ export interface ViemChainClientOptions {
   readonly rpcUrl: string;
   readonly chainId: number;
   readonly contractAddress: Hex;
-  readonly signerPrivateKey: Hex;
+  readonly signerPrivateKey?: Hex;
   /**
    * How many blocks back to look for a `RootSubmitted` log (`ANCHOR_LOG_LOOKBACK_BLOCKS`).
    * Default: a day of the chain's blocks (`defaultLogLookbackBlocks`).
@@ -219,8 +220,32 @@ export async function findSubmissionHash(
   }
 }
 
+const CRE_RECEIVER_CONFIG_ABI = parseAbi([
+  "function expectedWorkflowId() view returns (bytes32)",
+  "function workflowEpoch() view returns (uint64)",
+  "function paused() view returns (bool)",
+]);
+
+export async function readCreReceiverBinding(
+  rpcUrl: string,
+  address: Hex,
+): Promise<{ workflowId: string; workflowEpoch: string }> {
+  const client = createPublicClient({ transport: http(rpcUrl) });
+  const blockNumber = await client.getBlockNumber();
+  const read = { address, abi: CRE_RECEIVER_CONFIG_ABI, blockNumber } as const;
+  const [configuredWorkflow, epoch, paused] = await Promise.all([
+    client.readContract({ ...read, functionName: "expectedWorkflowId" }),
+    client.readContract({ ...read, functionName: "workflowEpoch" }),
+    client.readContract({ ...read, functionName: "paused" }),
+  ]);
+  if (paused || /^0x0+$/.test(configuredWorkflow) || epoch === 0n) {
+    throw new Error("CRE receiver is paused or its workflow is unconfigured");
+  }
+  return { workflowId: configuredWorkflow.slice(2).toLowerCase(), workflowEpoch: epoch.toString() };
+}
+
 export function createViemChainClient(options: ViemChainClientOptions): ChainClient {
-  const account = privateKeyToAccount(options.signerPrivateKey);
+  const account = options.signerPrivateKey ? privateKeyToAccount(options.signerPrivateKey) : undefined;
   const transport = http(options.rpcUrl);
 
   // Build the chain object by hand. viem's preset chain list has no local node, and a preset can
@@ -239,8 +264,9 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
    * Hash of the transaction that stored `batchId` on `contract`, from its `RootSubmitted` log.
    * A failed read throws: a refused range is not proof of absence.
    */
-  async function findSubmission(contract: Hex, batchId: Hex, submittedAt: bigint): Promise<string | null> {
-    return findSubmissionHash(
+  async function findSubmission(contract: Hex, batchId: Hex, submittedAt: bigint): Promise<Pick<AnchoredBatch, "txHash" | "schemaVersion">> {
+    const schemas = new Map<string, string>();
+    const txHash = await findSubmissionHash(
       {
         headBlockNumber: () => publicClient.getBlockNumber(),
         blockTimestamp: async (blockNumber) => (await publicClient.getBlock({ blockNumber })).timestamp,
@@ -253,11 +279,18 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
               fromBlock,
               toBlock,
             })
-          ).flatMap((log) => (log.transactionHash ? [log.transactionHash] : [])),
+          ).flatMap((log) => {
+            if (!log.transactionHash) return [];
+            const hash = log.transactionHash.toLowerCase();
+            if (log.args.schemaVersion !== undefined) schemas.set(hash, log.args.schemaVersion);
+            return [hash];
+          }),
       },
       submittedAt,
       lookbackBlocks,
     );
+    const schemaVersion = txHash === null ? undefined : schemas.get(txHash);
+    return schemaVersion === undefined ? { txHash } : { txHash, schemaVersion };
   }
 
   return {
@@ -328,6 +361,22 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
       return { type: "legacy", gasPrice: await publicClient.getGasPrice() };
     },
 
+    async canMoveCreBatch(batchId, receiver) {
+      const { number: blockNumber } = await publicClient.getBlock({ blockTag: "finalized" });
+      const [paused, batch] = await Promise.all([
+        publicClient.readContract({
+          address: receiver as Hex, abi: CRE_RECEIVER_CONFIG_ABI, functionName: "paused", blockNumber,
+        }),
+        publicClient.readContract({
+          address: receiver as Hex, abi: RECONCILE_ABI, functionName: "getBatch", args: [batchId as Hex], blockNumber,
+        }),
+      ]);
+      if (!paused || batch.submittedAt !== 0n || !/^0x0{64}$/.test(batch.root)) return false;
+      return publicClient.readContract({
+        address: receiver as Hex, abi: CRE_RECEIVER_CONFIG_ABI, functionName: "paused",
+      });
+    },
+
     async anchoredBatch(batchId: string, contractAddress: string): Promise<AnchoredBatch | null> {
       // A failed read throws, here and in the log search: without an answer the caller must not
       // send, and must not hand a batch that may be on chain to a person either.
@@ -340,7 +389,9 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
       if (batch.submittedAt === 0n) return null;
       return {
         root: batch.root.toLowerCase(),
-        txHash: await findSubmission(contractAddress as Hex, batchId as Hex, batch.submittedAt),
+        manifestHash: batch.manifestHash.toLowerCase(),
+        recordCount: batch.recordCount,
+        ...await findSubmission(contractAddress as Hex, batchId as Hex, batch.submittedAt),
       };
     },
 
@@ -363,6 +414,7 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
     },
 
     async prepareSubmitRoot(input: SendRootInput): Promise<PreparedSend> {
+      if (!account) throw new Error("Direct Anchor signing is disabled");
       const call = {
         address: options.contractAddress,
         abi: SUBMIT_ROOT_ABI,
@@ -441,6 +493,7 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
     },
 
     async signerHasPendingTransactions(): Promise<boolean> {
+      if (!account) throw new Error("Direct Anchor signing is disabled");
       const [pending, latest] = await Promise.all([
         publicClient.getTransactionCount({ address: account.address, blockTag: "pending" }),
         publicClient.getTransactionCount({ address: account.address, blockTag: "latest" }),

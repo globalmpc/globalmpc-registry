@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type postgres from "postgres";
 import { keccak256, toBytes } from "viem";
 import { inspectCreDelivery } from "../services/cre-delivery.js";
 import { z } from "zod";
 import { withActor } from "@mpc/db";
-import { createCreReportRequest, creReport } from "@mpc/api-contract";
+import { creBatchCommitment, creBatchLookupParams, createCreReportRequest, creReport } from "@mpc/api-contract";
 import type { AppConfig } from "../config.js";
 import { assertAuthorized, projectResource, sessionFacts } from "../plugins/authorize.js";
 import { hashRequest, withIdempotency } from "../plugins/idempotency.js";
@@ -16,6 +17,19 @@ import { lockEvidenceLedgerPublicationInputs } from "../services/registry-public
 
 /** An authenticated observation of approved public content, never an approval command. */
 export async function registerCreReportRoutes(app: FastifyInstance, sql: postgres.Sql, config: AppConfig): Promise<void> {
+  app.get("/api/v1/public/cre-batches/:batchHash/:receiver", async (request, reply) => {
+    const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1];
+    if (!token) throw notFound("No eligible Registry batch");
+    const lookupHash = createHash("sha256").update(token).digest("hex");
+    const { batchHash, receiver } = parseBody(creBatchLookupParams, request.params);
+    const [batch] = await sql`SELECT * FROM chain.cre_batch_commitment(
+      ${batchHash}, ${config.anchorChainId}, ${receiver}, ${lookupHash}
+    )`;
+    if (!batch) throw notFound("No eligible Registry batch");
+    reply.header("cache-control", "no-store");
+    return creBatchCommitment.parse({ ...batch, schemaVersion: Number(batch.schemaVersion) });
+  });
+
   app.get<{ Params: { projectId: string } }>("/api/v1/projects/:projectId/cre-reports", async request => {
     const { session, actor } = requireReadContext(request);
     const { projectId } = parseBody(z.object({ projectId: z.string().guid() }), request.params);

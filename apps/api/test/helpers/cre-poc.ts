@@ -169,16 +169,16 @@ export async function runCreRegistryPoc(): Promise<void> {
     const implementation = await deploy(receiverArtifact, []);
     const proxyArtifact = await artifact("ERC1967Proxy.sol/ERC1967Proxy.json");
     const receiver = await deploy(proxyArtifact, [implementation, encodeFunctionData({
-      abi: receiverArtifact.abi, functionName: "initialize", args: [forwarder, workflowId, account.address, 3600n, account.address],
+      abi: receiverArtifact.abi, functionName: "initialize", args: [forwarder, workflowId, account.address, 3600n, account.address, account.address, account.address],
     })]);
     const metadata = `${workflowId}${"00".repeat(10)}${account.address.slice(2)}0001` as Hex;
     const report = async () => json(await post(`/api/v1/projects/${fixture.projectA}/cre-reports`,
       { publicKey, chainId: "31337", receiver: receiver.toLowerCase(), ttlSeconds: "300" }));
     const encode = (value: Record<string,unknown>) => encodeAbiParameters(
-      parseAbiParameters("uint256,address,bytes32,uint64,bytes32,uint64,uint64,uint64,uint8"),
+      parseAbiParameters("uint256,address,bytes32,uint64,bytes32,uint64,uint64,uint64,uint8,uint64"),
       [BigInt(value["chainId"] as string), value["receiver"] as Address, value["recordId"] as Hex,
         BigInt(value["registryVersion"] as string), value["contentHash"] as Hex, BigInt(value["observedAt"] as string),
-        BigInt(value["validUntil"] as string), BigInt(value["sequence"] as string), value["status"] as number]);
+        BigInt(value["validUntil"] as string), BigInt(value["sequence"] as string), value["status"] as number, 1n]);
     const deliver = async (value: Record<string,unknown>) => {
       const receipt = await client.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: forwarder,
         abi: forwarderArtifact.abi, functionName: "deliver", args: [receiver, metadata, encode(value)] }) });
@@ -197,6 +197,18 @@ export async function runCreRegistryPoc(): Promise<void> {
     assert.equal(await current(recordId), false);
     await testClient.revert({ id: snapshot });
     assert.equal(await current(recordId), true);
+
+    // The same approved report remains historical after a security pause and resume.
+    const pauseSnapshot = await testClient.snapshot();
+    for (const functionName of ["pause", "unpause"]) {
+      const receipt = await client.waitForTransactionReceipt({ hash: await wallet.writeContract({
+        address: receiver, abi: receiverArtifact.abi, functionName, args: [],
+      }) });
+      assert.equal(receipt.status, "success");
+      assert.equal(await current(recordId), false);
+    }
+    await assert.rejects(() => deliver(positive));
+    await testClient.revert({ id: pauseSnapshot });
 
     process.stdout.write("Stage: changed synthetic source, re-review and replay rejection\n");
     mockStatus = "changed"; await collect();

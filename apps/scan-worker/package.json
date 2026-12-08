@@ -16,8 +16,8 @@
     "@mpc/db": "workspace:*",
     "@mpc/domain": "workspace:*",
     "@mpc/storage": "workspace:*",
-    "postgres": "^4.1.1",
+    "postgres": "^4.2.0",
     "tsx": "4.23.15",
-    "viem": "2.58.8"
+    "viem": "2.58.10"
   }
 }

@@ -88,17 +88,9 @@ log leakage.
   injects environment values directly, with explicitly public demo defaults; these values are
   visible in the container environment and `docker inspect`. Application configuration also
   supports `file:` and `env:` references when the deployment uses them.
-- `pause` contains a stolen submitter key: it stops `submitRoot` **and** the permanent
-  corrections `revokeBatch` / `supersedeBatch`. Reads and proof verification keep working.
-  Recovery order: the admin rotates `ANCHOR_SUBMITTER_ROLE`, the pauser unpauses, then the new
-  key corrects.
-- Supersede links cannot form cycles or point at withdrawn roots: the successor must exist, must
-  not be revoked and must be the head of its chain, and a revoked batch cannot be superseded.
-- The admin role (`AccessControlDefaultAdminRules`) has one holder and moves only in two steps,
-  accepted after `ANCHOR_ADMIN_DELAY_SECONDS`; renouncing uses the same delayed flow. The deploy
-  script bounds the delay per chain: at least 300 s on 5611 and 1 day on Safe chains, at most
-  30 days off 31337 (a milliseconds typo would otherwise lock handovers for years). A stolen admin key cannot take the role at once, and the
-  current admin can cancel within the delay.
+- The Receiver pauser stops CRE status and batch writes. Existing commitments remain readable.
+  The upgrade authority can nominate a replacement pauser and resume writes. Historical Anchor V1
+  deployments retain their original pause and batch correction controls.
 - An EOA may hold the submitter role only on 31337 and opBNB testnet (5611). Elsewhere the deploy
   script requires a contract (the Safe), and the worker submits directly only on chains in
   `ANCHOR_EOA_CHAIN_IDS` (31337 by default, 5611 by opt-in, nothing else accepted); on other
@@ -109,8 +101,11 @@ log leakage.
 
 **Not blocked yet**
 
-- Before the pauser reacts, a stolen submitter key can still revoke or supersede batches, and
-  those marks are permanent. The roots themselves stay unchanged.
+- An authorized CRE workflow can commit an incorrect batch. The Receiver freezes each batch ID
+  on its first accepted commitment. Operators can pause, rotate the workflow, and publish a
+  corrected commitment under a new batch ID. The Receiver exposes no on-chain revoke or
+  supersede operation. Before the permanent lock, an implementation upgrade can change these
+  guarantees. Historical V1 deployments retain their own correction controls.
 - The funding cap **cannot be enforced by code.** Holding only one day's worth in the wallet is a
   finance and operations procedure (`docs/operations/deployment.md`, "Loss cap for the anchor wallet").
 - On opBNB, the L1 fee can rise beyond its reservation before inclusion, so actual daily spend
@@ -791,17 +786,32 @@ compromised trusted workflow can lie. Confidential source documents, source-quer
 internal IDs and credentials are excluded from the onchain report. Live DON execution, public
 chain deployment and production credential/data handling require separate verification.
 
-## Upgradeable CRE Receiver
+## RegistryStatusReceiver upgrade boundaries
 
-The BSC Testnet Receiver uses an atomically initialized ERC-1967 UUPS proxy. Its
-owner (two-step transfer) may bind a workflow and upgrade the implementation; that
-owner is an additional live trust authority. Empty workflow identity is a closed
-bootstrap state, not a wildcard. Only the configured Forwarder and exact nonzero
-workflow ID/owner may deliver reports. Reports bind chain and proxy address, retain
-TTL/sequence/version/hash guards, and do not modify existing anchor state. The
-implementation is initialization-locked; upgrades require reviewed storage-layout
-compatibility. CRE-specific API chain/RPC configuration does not alter the anchor
-chain. RPC tracing also excludes CRE endpoint origins, including credentials.
+The [contract upgrade design](../operations/contract-upgrade-design.md) governs fresh deployments.
+RegistryStatusReceiver is the single product implementation. The public testnet Receiver accepts
+writes through the configured Forwarder and workflow. The legacy submit ABI is enabled only
+on Anvil for browser and worker tests. Historical standalone deployments remain readable.
+
+Receiver governance deliberately trusts the configured role addresses. The Receiver does not enforce
+Safe identity, signer quorum, or module settings at initialization, transfer, or execution. If an
+operator assigns an EOA, a 1-of-1 wallet, or a Safe with a module that bypasses owner approval, that
+address can exercise its assigned role. A single party could then approve an implementation upgrade
+until upgrades are locked. Mainnet operators verify the approved Safe address, owners, quorum, and
+modules before deployment and each role transfer, and monitor configuration changes during operation.
+The BSC testnet deployment script verifies the approved Safe proxy and singleton hashes, minimum
+quorum, and absence of modules before broadcast. The Safe enforces its own authorization policy
+at runtime.
+
+Before the permanent lock, the upgrade authority can replace code that interprets or writes
+proxy storage. An approved upgrade must preserve batch commitments and observation state.
+The BSC Testnet Receiver authenticates the pinned Forwarder, exact workflow identity, chain,
+proxy address, and signed configuration epoch. Workflow rotation, pause, and resume invalidate
+earlier observations for freshness. Ordering and version/hash guards apply within an epoch.
+Batch IDs remain unique across epochs, and an invalid commitment rolls back the accompanying
+observation. The workflow admin manages identity. The emergency pauser stops writes. The upgrade
+authority can resume writes or irreversibly lock upgrades. Raw observation reads are historical,
+and the API checks freshness at the same block as the observation.
 
 ### Schema activation chronology (0141)
 

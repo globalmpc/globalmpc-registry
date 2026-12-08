@@ -19,6 +19,7 @@ export default function CrePage({ params }: { params: Promise<{ id: string }> })
   const { token, loading } = useSession();
   const [data, setData] = useState<CreWorkspace | null>(null);
   const [receiver, setReceiver] = useState("");
+  const [workflowEpoch, setWorkflowEpoch] = useState("");
   const [ttl, setTtl] = useState("300");
   const [error, setError] = useState<unknown>(null);
   const [message, setMessage] = useState("");
@@ -46,11 +47,12 @@ export default function CrePage({ params }: { params: Promise<{ id: string }> })
     publicKey: data.publication.publicKey, chainId: data.chainId, receiver: receiver.toLowerCase(), ttlSeconds: ttl,
   }) : null;
   const valid = input?.success === true;
+  const epochValid = /^[1-9][0-9]{0,19}$/.test(workflowEpoch) && BigInt(workflowEpoch) <= (1n << 64n) - 1n;
   const downloadConfig = () => {
-    if (!input?.success || !supported) return;
+    if (!input?.success || !supported || !epochValid) return;
     const config = { schedule: "0 */5 * * * *", reportUrl: `${window.location.origin}/api/v1/projects/${id}/cre-reports`,
       ...input.data, chainName: data?.chainId === "97" ? "binance_smart_chain-testnet" : data?.chainId === "5611" ? "binance_smart_chain-testnet-opbnb-1" : "anvil-devnet",
-      gasLimit: "500000", allowLocalHttp: data?.chainId === "31337" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname) };
+      workflowEpoch, gasLimit: "500000", allowLocalHttp: data?.chainId === "31337" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname) };
     const url = URL.createObjectURL(new Blob([JSON.stringify(config, null, 2)], { type: "application/json" }));
     const link = document.createElement("a"); link.href = url; link.download = (data?.chainId === "97" || data?.chainId === "5611") ? "config.dev.json" : "config.local.json";
     link.click(); URL.revokeObjectURL(url);
@@ -75,7 +77,9 @@ export default function CrePage({ params }: { params: Promise<{ id: string }> })
           })}>Check receiver</button>
           {delivery[reportId] ? <div role="status"><p>{deliveryLabels[delivery[reportId].state]}</p>
             {delivery[reportId].checkedAt ? <p>At chain time {new Date(Number(delivery[reportId].checkedAt) * 1000).toISOString()}:
-              {delivery[reportId].fresh ? " within transport validity" : " no fresh observation"}.</p> : null}
+              {delivery[reportId].fresh === null
+                ? " freshness could not be verified"
+                : delivery[reportId].fresh ? " within transport validity" : " no fresh observation"}.</p> : null}
             {delivery[reportId].report ? <p>Receiver sequence: {delivery[reportId].report.sequence} · {CRE_STATUS[delivery[reportId].report.status]}</p> : null}
           </div> : <p className="meta">Receiver state not checked.</p>}
         </article>)}
@@ -103,7 +107,11 @@ export default function CrePage({ params }: { params: Promise<{ id: string }> })
             setMessage("Report generated. It has not been submitted to CRE or the chain by this action.");
             setData(await getCreWorkspace(id));
           })}>Generate report</button>
-          <button disabled={busy || !valid || !supported} onClick={downloadConfig}>Download workflow configuration</button>
+          <label>Receiver workflow epoch<input type="text" inputMode="numeric" value={workflowEpoch}
+            onChange={e => setWorkflowEpoch(e.target.value)} disabled={busy} aria-invalid={!epochValid}
+            aria-describedby={!epochValid ? "cre-epoch-error" : undefined} /></label>
+          {!epochValid ? <p id="cre-epoch-error" role="alert">Enter the positive workflow epoch shown by the receiver.</p> : null}
+          <button disabled={busy || !valid || !supported || !epochValid} onClick={downloadConfig}>Download workflow configuration</button>
         </div>
       </section>
 

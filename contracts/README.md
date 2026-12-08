@@ -1,62 +1,106 @@
-# CRE Receiver
+# Registry contracts
 
-`RegistryStatusReceiver` receives CRE status reports through an ERC-1967 UUPS proxy.
-The existing RegistryAnchorV1 is separate and unchanged.
+New deployments use a single `RegistryStatusReceiver` UUPS proxy for observations and batch commitments.
+The [upgrade design](../docs/operations/contract-upgrade-design.md) defines the trust boundaries.
+The [mainnet readiness notes](../docs/operations/mainnet-contract.md) cover release prerequisites. Configure clients with the proxy address.
 
-## BSC Testnet (97)
+## Current BSC Testnet Receiver
 
-Proxy: `0x40197afF5a3DB7542ceFF4198FC52DC730A6C39F`
+| Field | Value |
+| --- | --- |
+| Chain | BSC Testnet (97) |
+| Receiver proxy | [`0x196775748613982cad018053fD7c73cc421a6911`](https://testnet.bscscan.com/address/0x196775748613982cad018053fD7c73cc421a6911) |
+| Current implementation | [`0x545bba90cc112b9b7984dc296c4d7a2915e75985`](https://testnet.bscscan.com/address/0x545bba90cc112b9b7984dc296c4d7a2915e75985) |
+| Upgrade | [BSC Testnet upgrade transaction](https://testnet.bscscan.com/tx/0xd97e25d3f72bdb4477a09b7f6e880ea081caae1298c791895a5f243ebc543930) |
+| Batch workflow | `registry-batches-auth-dev` |
+| Workflow epoch | `4` as of the [workflow binding transaction](https://testnet.bscscan.com/tx/0x8b8bfccff1fc65cae1d2d2d52a50e7585ddb878244af89ed14e11c2bfb39236f) |
 
-Implementation: `0xd85249F6884cDB5884e1aF3CD52D02c3E34aC965`
+This deployment uses the single-account testnet mode. Read `workflowEpoch()` from the proxy
+before deploying or rotating a workflow.
 
-Deployment addresses and transactions are recorded in
-[`cre-receiver-deployment.json`](../docs/operations/cre-receiver-deployment.json).
+## Local Anchor worker
 
-## Deploy
+The released browser workflow still calls `DeployRegistryAnchor.s.sol`. That script deploys
+an Anvil-only fixture with the `submitRoot` ABI required by the browser workflow. The public Receiver deploy script uses `RegistryStatusReceiver`.
+On public chains, batch commitments are accepted only through the authenticated CRE report path.
 
-From the repository root, load the ignored `.env.dev` containing
-`ANCHOR_DEPLOYER_KEY` and `ANCHOR_ADMIN`, then run:
+## CRE Receiver
+
+Point the CRE workflow at the Receiver proxy for the epoch-aware protocol.
+
+For BSC Testnet (97), configure the ignored deployment environment with a funded
+`ANCHOR_DEPLOYER_KEY`, separate Safe addresses in `CRE_WORKFLOW_ADMIN`, `CRE_PAUSER` and
+`CRE_UPGRADER`, with approved signer thresholds and module settings. Verify the Safe addresses and configuration
+before deployment and every role transfer. Provide the approved runtime hashes through
+`REGISTRY_SAFE_PROXY_CODE_HASH` and `REGISTRY_SAFE_IMPLEMENTATION_CODE_HASH`. Before broadcasting,
+the script checks the Safe proxy and singleton hashes, requires a threshold of at least two,
+and requires all modules to be disabled. It then atomically initializes the proxy. A transaction Guard or execution delay can be configured on the Safe.
+Until upgrades are locked, the Safe can change the implementation when its own approval policy allows it.
+
+For each role prefix (`CRE_WORKFLOW_ADMIN`, `CRE_UPGRADER`, and `CRE_PAUSER`), set
+`<prefix>_OWNERS` to the release-approved comma-separated owner addresses and
+`<prefix>_THRESHOLD` to the exact approved quorum. Owner order is immaterial.
+For the single-nominee check below, supply the nominee's approved policy in
+`REGISTRY_SAFE_OWNERS` and `REGISTRY_SAFE_THRESHOLD`. Take these values from the
+release approval independently of the RPC response.
+
+Before nominating or accepting a Safe role, run the same checks used by the deploy script
+against the nominee on the target chain. Set the two approved code hashes above and use the
+chain's RPC. Set `EXPECTED_CHAIN_ID` from the release target, such as 97 for BSC Testnet or 56
+for BSC mainnet. The read-only check aborts if the RPC chain differs and requires no deployer key.
+
+```sh
+forge script --root contracts contracts/script/DeployRegistryStatusReceiver.s.sol:DeployRegistryStatusReceiver \
+  --rpc-url "$RPC_URL" --sig "verifyRoleSafe(uint256,address)" "$EXPECTED_CHAIN_ID" "$SAFE_ADDRESS"
+```
+
+For each proposed Safe, confirm the chain and address, verify the approved Safe deployment and
+singleton, then compare its owners and threshold with the release approval. Confirm the module list
+is empty. These reads can be checked with the same
+RPC used for deployment.
+
+```sh
+cast code "$SAFE_ADDRESS" --rpc-url "$RPC_URL"
+cast call "$SAFE_ADDRESS" "masterCopy()(address)" --rpc-url "$RPC_URL"
+cast call "$SAFE_ADDRESS" "getOwners()(address[])" --rpc-url "$RPC_URL"
+cast call "$SAFE_ADDRESS" "getThreshold()(uint256)" --rpc-url "$RPC_URL"
+cast call "$SAFE_ADDRESS" "getModulesPaginated(address,uint256)(address[],address)" \
+  0x0000000000000000000000000000000000000001 1 --rpc-url "$RPC_URL"
+```
+
+For an empty module list, the final read returns an empty array and the sentinel address
+`0x0000000000000000000000000000000000000001`. Both scripted checks require this result.
+
+
+For a BSC Testnet happy-path rehearsal, set `CRE_TESTNET_EOA=true` and give
+`CRE_WORKFLOW_ADMIN` a funded, non-demo test account. This explicitly selects a single account for
+workflow administration, upgrades, and emergency pause. The official Forwarder and report
+authentication are still required. Omit this flag for Safe rehearsals.
+
+The script also supports local Anvil (31337), where the workflow admin initially holds all
+Receiver authorities. On a local chain use `CRE_FORWARDER` to name a deployed test forwarder.
+
+Optional inputs are `CRE_WORKFLOW_ID`, `CRE_WORKFLOW_OWNER` and `CRE_MAX_REPORT_TTL` (default 3600
+seconds). Omit both workflow fields before registration to start with report acceptance closed.
 
 ```sh
 forge test --root contracts
 forge script --root contracts contracts/script/DeployRegistryStatusReceiver.s.sol:DeployRegistryStatusReceiver \
-  --rpc-url "$BSC_TESTNET_RPC_URL" --chain-id 97 --legacy --gas-price 1000000000 --broadcast --slow
+  --rpc-url "$BSC_TESTNET_RPC_URL" --chain-id 97 --broadcast --slow
 ```
 
-The script deploys the implementation and atomically initializes the proxy.
-Upgrade/configuration authority is `ANCHOR_ADMIN`; ownership transfers require
-acceptance by the new owner. The implementation cannot be initialized directly.
-Only97 and local31337 are accepted. On97 the official Chainlink Forwarder is
-required; public development keys are refused.
+Bind the registered ID and owner via `configureWorkflow(bytes32,address)` from the workflow
+administrator address. Set the CRE configuration's `workflowEpoch` to the value returned by
+`workflowEpoch()` on the proxy. Repeat after workflow rotation or emergency pause and resume.
+The payload signs that epoch together with the configured chain and proxy. Old observations
+remain readable until replaced and their events remain historical. Use `isObservationFresh`
+or `isCurrent` to determine whether an observation still applies.
 
-Optional deployment inputs: `CRE_WORKFLOW_ID`, `CRE_WORKFLOW_OWNER`,
-`CRE_MAX_REPORT_TTL` (default3600 seconds). Omit both workflow fields before CRE
-registration: every report is rejected until the owner binds the real identity.
-
-## Bind the registered workflow
-
-Use the proxy address as CRE's receiver. Get the actual workflow ID and owner
-from the registered CRE workflow, then call as the Receiver owner:
-
-```sh
-cast send --account registry-dev-admin --rpc-url "$BSC_TESTNET_RPC_URL" \
-  "$CRE_RECEIVER_ADDRESS" 'configureWorkflow(bytes32,address)' \
-  "$CRE_WORKFLOW_ID" "$CRE_WORKFLOW_OWNER"
-```
-
-`registry-dev-admin` is an encrypted Foundry keystore imported interactively.
-Both workflow values must be nonzero. A later binding change rejects the previous
-identity without deleting observations or resetting replay protection.
-
-## Upgrade
-
-Deploy the reviewed new implementation, verify storage-layout compatibility and
-run the upgrade-preservation tests, then call as the current owner:
-
-```sh
-cast send --account registry-dev-admin --rpc-url "$BSC_TESTNET_RPC_URL" \
-  "$CRE_RECEIVER_ADDRESS" 'upgradeToAndCall(address,bytes)' "$NEW_IMPLEMENTATION" 0x
-```
-
-Upgrade authority can change Receiver logic. The proxy address, observation state,
-configuration and sequence protections must survive each approved upgrade.
+The emergency pauser can pause immediately. The upgrade authority can resume writes, perform
+a compatible UUPS upgrade, or irreversibly call `lockUpgrades()`. In a Safe deployment,
+those addresses belong to the assigned Safes. To rotate the pauser, the upgrade authority
+nominates a successor with `nominateEmergencyPauser(address)` and the successor calls
+`acceptEmergencyPauser()`. The incumbent can pause until acceptance. A zero-address nomination
+cancels the pending transfer. Locking upgrades leaves workflow administration and recovery available.
+Before locking, verify a successful real DON delivery and a pause, resume, and workflow rotation
+on BSC Testnet. Recheck storage, permissions, and delivery after any approved upgrade.

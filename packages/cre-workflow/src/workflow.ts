@@ -1,9 +1,9 @@
 import {
   bytesToBase64, bytesToHex, consensusIdenticalAggregation, cre, hexToBase64, ok, text, TxStatus,
-  type CronPayload, type NodeRuntime, type Runtime,
+  type CronPayload, type HTTPPayload, type NodeRuntime, type Runtime,
 } from "@chainlink/cre-sdk";
 import {
-  chainSelector, ERRORS, HTTP_TIMEOUT, MAX_REPORT_BYTES, WorkflowError, canonicalReport, encodeReport, executionKey,
+  chainSelector, ERRORS, HTTP_TIMEOUT, MAX_REPORT_BYTES, WorkflowError, canonicalReport, encodeAnchorCommitment, parseAnchorInput, parseAnchorCommitment, encodeReceiverReport, executionKey,
   goJson, redact, reportRequestBody, scheduledTime, validateConfig, validateReport, type Config,
 } from "./protocol.js";
 
@@ -66,7 +66,41 @@ export function onCron(runtime: Runtime<Config>, payload: CronPayload | undefine
     throw redact(error, ERRORS.consensus);
   }
   const report = validateReport(canonical, config);
-  const encoded = encodeReport(report);
+  return deliver(runtime, config, encodeReceiverReport(report, config.workflowEpoch ?? "1"));
+}
+
+function requestAnchorCommitment(nodeRuntime: NodeRuntime<Config>, batchId: string, lookupToken: string): string {
+  const { batchLookupUrl, receiver } = nodeRuntime.config;
+  try {
+    const result = new cre.capabilities.HTTPClient().sendRequest(nodeRuntime, {
+      url: `${batchLookupUrl}/${batchId}/${receiver.toLowerCase()}`,
+      method: "GET",
+      multiHeaders: { Authorization: { values: [`Bearer ${lookupToken}`] } },
+      timeout: HTTP_TIMEOUT,
+      cacheSettings: { store: false },
+    }).result();
+    if (!ok(result) || result.body.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.request);
+    return JSON.stringify(parseAnchorCommitment(text(result), batchId));
+  } catch (error) {
+    throw redact(error, ERRORS.request);
+  }
+}
+
+export function onAnchor(runtime: Runtime<Config>, payload: HTTPPayload | undefined): string {
+  const config = validateConfig(runtime.config);
+  const { batchId, lookupToken } = parseAnchorInput(payload?.input, config);
+  let canonical: string;
+  try {
+    canonical = runtime.runInNodeMode(requestAnchorCommitment, consensusIdenticalAggregation<string>())(batchId, lookupToken).result();
+  } catch (error) {
+    throw redact(error, ERRORS.consensus);
+  }
+  const batch = parseAnchorCommitment(canonical, batchId);
+  const observedAt = BigInt(Math.floor(runtime.now().getTime() / 1000));
+  return deliver(runtime, config, encodeAnchorCommitment(batch, config, observedAt));
+}
+
+function deliver(runtime: Runtime<Config>, config: Config, encoded: `0x${string}`): string {
 
   let signed;
   try {
@@ -93,5 +127,12 @@ export function onCron(runtime: Runtime<Config>, payload: CronPayload | undefine
 
 export function initWorkflow(input: Config) {
   const config = validateConfig(input);
-  return [cre.handler(new cre.capabilities.CronCapability().trigger({ schedule: config.schedule }), onCron)];
+  const cron = config.schedule
+    ? [cre.handler(new cre.capabilities.CronCapability().trigger({ schedule: config.schedule }), onCron)]
+    : [];
+  if (!config.anchorTriggerSigner) return cron;
+  const trigger = new cre.capabilities.HTTPCapability().trigger({
+    authorizedKeys: [{ type: "KEY_TYPE_ECDSA_EVM", publicKey: config.anchorTriggerSigner }],
+  });
+  return [...cron, cre.handler(trigger, onAnchor)];
 }

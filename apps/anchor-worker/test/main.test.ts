@@ -3,6 +3,8 @@ const state = vi.hoisted(() => ({
   config: vi.fn(),
   sql: { end: vi.fn() },
   step: vi.fn(),
+  creStep: vi.fn(),
+  receiverBinding: vi.fn(),
   backlog: vi.fn(),
   otherChains: vi.fn(),
   extendWatch: vi.fn(),
@@ -18,11 +20,12 @@ const state = vi.hoisted(() => ({
 vi.mock("postgres", () => ({ default: vi.fn(() => state.sql) }));
 vi.mock("../src/anchor-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/anchor-config.js")>()),
-  loadAnchorConfig: state.config,
+  loadWorkerAnchorConfig: state.config,
 }));
 vi.mock("@mpc/db", () => ({ createHeartbeat: () => state.heartbeat }));
 vi.mock("../src/anchor-submitter.js", () => ({
   stepOnce: state.step,
+  stepCreOnce: state.creStep,
   chainBacklog: state.backlog,
   otherChainsInFlight: state.otherChains,
   extendReorgWatch: state.extendWatch,
@@ -32,6 +35,7 @@ vi.mock("../src/anchor-submitter.js", () => ({
 }));
 vi.mock("../src/viem-chain-client.js", () => ({
   createViemChainClient: () => ({}),
+  readCreReceiverBinding: state.receiverBinding,
   rpcChainId: state.rpcChainId,
   contractHasCode: state.hasCode,
   rpcAnswersBlockTag: state.answersTag,
@@ -101,6 +105,19 @@ it("heartbeats an idle queue, reports attention and closes on SIGTERM", async ()
   expect(console.log).toHaveBeenCalledWith(
     expect.stringContaining('"submissionMode":"eoa"'),
   );
+});
+it("starts CRE receipt tracking even while the receiver is paused", async () => {
+  state.config.mockReturnValue({ ...config, chainId: 97, creTrigger: {} });
+  state.receiverBinding.mockRejectedValue(new Error("receiver paused"));
+  state.creStep.mockImplementationOnce(async (_sql, _chain, _config, _log, prepareTrigger) => {
+    await expect(prepareTrigger()).rejects.toThrow("receiver paused");
+    state.signals.get("SIGTERM")!();
+    return { handled: true };
+  });
+  await import("../src/main.js");
+  expect(state.creStep).toHaveBeenCalledOnce();
+  expect(state.step).not.toHaveBeenCalled();
+  expect(state.sql.end).toHaveBeenCalledOnce();
 });
 it("wires Safe proposals on chains where EOA submission is disallowed", async () => {
   state.config.mockReturnValue({
@@ -341,6 +358,20 @@ it("warns at startup about unsettled transactions left on another chain", async 
   const logs = vi.mocked(console.log).mock.calls.flat().join("");
   expect(logs).toContain('"msg":"anchor.other_chain_in_flight"');
   expect(logs).toContain('"chains":[{"chainId":5611,"inFlight":3,"openSends":1}]');
+});
+
+it("warns a CRE worker when batches are queued on the API's other chain", async () => {
+  state.config.mockReturnValue({ ...config, chainId: 97, creTrigger: {} });
+  state.otherChains.mockResolvedValue([{ chainId: 5611, inFlight: 1, openSends: 0 }]);
+  state.creStep.mockImplementationOnce(async () => {
+    state.signals.get("SIGTERM")!();
+    return { handled: false };
+  });
+  await import("../src/main.js");
+  expect(state.otherChains).toHaveBeenCalledWith(state.sql, 97, config.reorgWatchMs);
+  const logs = vi.mocked(console.log).mock.calls.flat().join("");
+  expect(logs).toContain('"msg":"anchor.other_chain_in_flight"');
+  expect(logs).toContain('"chains":[{"chainId":5611,"inFlight":1,"openSends":0}]');
 });
 
 it("stays quiet when no other chain has unsettled transactions", async () => {

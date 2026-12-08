@@ -85,7 +85,7 @@ incorrect data: neither these checks nor CRE establish the source's factual trut
 The workflow allows local Anvil chain 31337 and dev opBNB testnet chain 5611 with exact chain/name binding. Production CRE credentials,
 official source access, BSC rollout, contract authority and legal/data-residency decisions are
 separate prerequisites. The workflow is the TypeScript package `packages/cre-workflow/`
-(`@chainlink/cre-sdk` 1.23.0, pinned). Its SDK-harness tests run with the repository's unit
+(`@chainlink/cre-sdk` 1.24.0, pinned). Its SDK-harness tests run with the repository's unit
 tests and coverage; its WASM build needs an external Bun and is an explicit local check, not
 a CI step. See its README for the workflow configuration, toolchain, licence and CLI commands.
 
