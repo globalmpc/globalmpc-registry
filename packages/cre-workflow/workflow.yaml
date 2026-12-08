@@ -9,6 +9,7 @@ local:
 dev:
   user-workflow:
     workflow-name: registry-state-dev
+    deployment-registry: private
   workflow-artifacts:
     workflow-path: ./src/main.ts
     config-path: ./config.dev.json

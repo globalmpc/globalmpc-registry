@@ -17,7 +17,7 @@ export function chainSelector(config: Pick<Config, "chainId" | "chainName">): bi
 export const MAX_REPORT_BYTES = 16384;
 /** The CRE HTTP capability rejects longer timeouts. */
 export const HTTP_TIMEOUT = "10s";
-/** Static 9-word tuple consumed by RegistryStatusReceiver: `report.length == 288`. */
+/** Static nine-word Registry observation before adding the receiver epoch. */
 export const REPORT_ABI_BYTES = 288;
 
 /**
@@ -68,8 +68,19 @@ export function redact(error: unknown, fallback: (typeof ERRORS)[keyof typeof ER
   return new WorkflowError(fallback);
 }
 
+const rehearsalHash = z.string().regex(/^0x[0-9a-f]{64}$/).refine(value => !/^0x0+$/.test(value));
+const anchorCommitment = z.object({
+  batchId: rehearsalHash,
+  root: rehearsalHash,
+  manifestHash: rehearsalHash,
+  recordCount: z.number().int().min(1).max(0xffffffff),
+  schemaVersion: z.number().int().min(1).max(0xffffffff),
+}).strict();
+
 export type Config = {
   schedule: string;
+  anchorTriggerSigner?: string | undefined;
+  batchLookupUrl?: string | undefined;
   reportUrl: string;
   publicKey: string;
   chainName: string;
@@ -77,6 +88,7 @@ export type Config = {
   receiver: string;
   ttlSeconds: string;
   gasLimit: string;
+  workflowEpoch?: string;
   allowLocalHttp: boolean;
 };
 
@@ -84,13 +96,16 @@ export type RegistryReport = z.infer<typeof creReport>;
 
 const configInput = z.object({
   schedule: z.string(),
-  reportUrl: z.string(),
-  publicKey: z.string(),
+  anchorTriggerSigner: z.string().optional(),
+  batchLookupUrl: z.string().optional(),
+  reportUrl: z.string().default(""),
+  publicKey: z.string().default(""),
   chainName: z.string(),
   chainId: z.string(),
   receiver: z.string(),
   ttlSeconds: z.string(),
   gasLimit: z.string(),
+  workflowEpoch: z.string().optional(),
   allowLocalHttp: z.boolean().optional(),
 }).strict();
 
@@ -133,20 +148,43 @@ export function validateConfig(input: unknown): Config {
   const config = parsed.data;
   // Byte limits match the Go workflow. Lone surrogates have no UTF-8 form, so the
   // idempotency identity and the API's record hash could not agree on them.
-  if (config.schedule.length === 0 || byteLength(config.schedule) > 100 || config.publicKey.length === 0
-    || byteLength(config.publicKey) > 200 || loneSurrogate.test(config.schedule) || loneSurrogate.test(config.publicKey)) {
+  if ((!config.anchorTriggerSigner && config.schedule.length === 0)
+    || byteLength(config.schedule) > 100 || loneSurrogate.test(config.schedule)) {
+    throw new WorkflowError(ERRORS.configInvalid);
+  }
+  if (config.schedule && (config.publicKey.length === 0 || byteLength(config.publicKey) > 200
+    || loneSurrogate.test(config.publicKey))) {
     throw new WorkflowError(ERRORS.configInvalid);
   }
   // Exact chain/name pairs prevent selecting a different EVM capability than the report domain.
   chainSelector(config);
   const receiver = config.receiver.toLowerCase();
   if (!addressPattern.test(config.receiver) || receiver === zeroAddress) throw new WorkflowError(ERRORS.receiver);
+  if (config.anchorTriggerSigner !== undefined
+    && (!addressPattern.test(config.anchorTriggerSigner) || config.anchorTriggerSigner.toLowerCase() === zeroAddress)) {
+    throw new WorkflowError(ERRORS.configInvalid);
+  }
+  if (config.anchorTriggerSigner) {
+    const lookup = config.batchLookupUrl;
+    if (!lookup || lookup.length > 2048
+      || !/^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?\/api\/v1\/public\/cre-batches$/.test(lookup)) {
+      throw new WorkflowError(ERRORS.endpoint);
+    }
+    try { new URL(lookup); } catch { throw new WorkflowError(ERRORS.endpoint); }
+  }
   const ttl = unsigned(config.ttlSeconds, 64);
   if (ttl === undefined || ttl > 3600n) throw new WorkflowError(ERRORS.ttl);
   if (unsigned(config.gasLimit, 64) === undefined) throw new WorkflowError(ERRORS.gas);
-  validateEndpoint(config.reportUrl, config.allowLocalHttp ?? false);
-  const normalized: Config = { ...config, receiver, allowLocalHttp: config.allowLocalHttp ?? false };
-  if (!createCreReportRequest.safeParse(reportRequestBody(normalized)).success) throw new WorkflowError(ERRORS.configInvalid);
+  if (unsigned(config.workflowEpoch ?? "1", 64) === undefined) throw new WorkflowError(ERRORS.configInvalid);
+  const normalized: Config = {
+    ...config, receiver, allowLocalHttp: config.allowLocalHttp ?? false, workflowEpoch: config.workflowEpoch ?? "1",
+  };
+  if (config.schedule) {
+    validateEndpoint(config.reportUrl, normalized.allowLocalHttp);
+    if (!createCreReportRequest.safeParse(reportRequestBody(normalized)).success) {
+      throw new WorkflowError(ERRORS.configInvalid);
+    }
+  }
   return normalized;
 }
 
@@ -205,7 +243,7 @@ export function executionKey(config: Config, seconds: bigint, nanos: number): st
     throw new WorkflowError(ERRORS.scheduledTime);
   }
   const identity = goJson([config.reportUrl, config.publicKey, config.chainId, config.receiver.toLowerCase(),
-    config.ttlSeconds, seconds.toString(), nanos]);
+    config.ttlSeconds, seconds.toString(), nanos, ...(config.workflowEpoch && config.workflowEpoch !== "1" ? [config.workflowEpoch] : [])]);
   return `cre-${keccak256(stringToHex(identity)).slice(2)}-report`;
 }
 
@@ -270,4 +308,55 @@ export function encodeReport(report: RegistryReport): Hex {
   return encoded;
 }
 
+export const receiverReportAbi = parseAbiParameters("uint256, address, bytes32, uint64, bytes32, uint64, uint64, uint64, uint8, uint64");
+
+export function encodeReceiverReport(report: RegistryReport, workflowEpoch: string): Hex {
+  const epoch = encodeAbiParameters([{ type: "uint64" }], [BigInt(workflowEpoch)]);
+  return `${encodeReport(report)}${epoch.slice(2)}`;
+}
+
 export { reportAbi };
+
+const anchorInput = z.object({
+  batchId: rehearsalHash,
+  chainId: z.string(),
+  receiver: z.string(),
+  workflowEpoch: z.string(),
+  lookupToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).strict();
+const anchorParameters = parseAbiParameters(
+  "bytes32, uint256, address, uint64, uint64, uint64, (bytes32, bytes32, bytes32, uint32, uint32)",
+);
+const batchReportType = keccak256(stringToHex("RegistryStatusReceiver.batch.v2"));
+
+export function parseAnchorInput(input: Uint8Array | undefined, config: Config) {
+  if (!input?.length || input.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.reportInvalid);
+  try {
+    const batch = anchorInput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input)));
+    if (batch.chainId !== config.chainId || batch.receiver.toLowerCase() !== config.receiver
+      || batch.workflowEpoch !== config.workflowEpoch) throw new WorkflowError(ERRORS.identity);
+    return { batchId: batch.batchId, lookupToken: batch.lookupToken };
+  } catch (error) {
+    throw redact(error, ERRORS.reportInvalid);
+  }
+}
+
+export function parseAnchorCommitment(body: string, batchId: string) {
+  try {
+    const commitment = anchorCommitment.parse(JSON.parse(body));
+    if (commitment.batchId !== batchId) throw new WorkflowError(ERRORS.identity);
+    return commitment;
+  } catch (error) {
+    throw redact(error, ERRORS.reportInvalid);
+  }
+}
+
+export function encodeAnchorCommitment(
+  batch: z.infer<typeof anchorCommitment>, config: Config, observedAt: bigint,
+): Hex {
+  return encodeAbiParameters(anchorParameters, [
+    batchReportType, BigInt(config.chainId), config.receiver as Hex, BigInt(config.workflowEpoch ?? "1"),
+    observedAt, observedAt + BigInt(config.ttlSeconds),
+    [batch.batchId as Hex, batch.root as Hex, batch.manifestHash as Hex, batch.recordCount, batch.schemaVersion],
+  ]);
+}

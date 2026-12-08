@@ -6,6 +6,7 @@
   "chainId": "97",
   "receiver": "0x0000000000000000000000000000000000000001",
   "ttlSeconds": "300",
+  "workflowEpoch": "1",
   "gasLimit": "500000",
   "allowLocalHttp": false
 }

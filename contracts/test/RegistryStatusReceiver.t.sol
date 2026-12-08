@@ -37,7 +37,8 @@ contract RegistryStatusReceiverTest is Test {
                 new ERC1967Proxy(
                     address(implementation),
                     abi.encodeCall(
-                        RegistryStatusReceiver.initialize, (trusted, workflowId, workflowOwner, ttl, address(this))
+                        RegistryStatusReceiver.initialize,
+                        (trusted, workflowId, workflowOwner, ttl, address(this), address(this), address(this))
                     )
                 )
             )
@@ -63,7 +64,7 @@ contract RegistryStatusReceiverTest is Test {
     }
 
     function deliver(RegistryStatusReceiver.Report memory report) private {
-        forwarder.deliver(receiver, metadata(), abi.encode(report));
+        forwarder.deliver(receiver, metadata(), abi.encode(report, uint64(1)));
     }
 
     function testFreshObservationExpiresAtExactTTLAndUnknownFailsClosed() public {
@@ -77,22 +78,26 @@ contract RegistryStatusReceiverTest is Test {
 
     function testRejectsForgedSenderAndWorkflow() public {
         vm.expectRevert(RegistryStatusReceiver.UnauthorizedForwarder.selector);
-        receiver.onReport(metadata(), abi.encode(fresh()));
+        receiver.onReport(metadata(), abi.encode(fresh(), uint64(1)));
         vm.expectRevert(RegistryStatusReceiver.UnauthorizedWorkflow.selector);
         forwarder.deliver(
-            receiver, abi.encodePacked(bytes32(uint256(1)), bytes10(0), OWNER, bytes2(0)), abi.encode(fresh())
+            receiver,
+            abi.encodePacked(bytes32(uint256(1)), bytes10(0), OWNER, bytes2(0)),
+            abi.encode(fresh(), uint64(1))
         );
         vm.expectRevert(RegistryStatusReceiver.UnauthorizedWorkflow.selector);
-        forwarder.deliver(receiver, abi.encodePacked(WORKFLOW, bytes10(0), address(1), bytes2(0)), abi.encode(fresh()));
+        forwarder.deliver(
+            receiver, abi.encodePacked(WORKFLOW, bytes10(0), address(1), bytes2(0)), abi.encode(fresh(), uint64(1))
+        );
     }
 
     function testMetadataAndReportLengthsAreStrict() public {
         vm.expectRevert(RegistryStatusReceiver.InvalidMetadata.selector);
-        forwarder.deliver(receiver, abi.encodePacked(WORKFLOW, bytes10(0), OWNER), abi.encode(fresh()));
+        forwarder.deliver(receiver, abi.encodePacked(WORKFLOW, bytes10(0), OWNER), abi.encode(fresh(), uint64(1)));
         vm.expectRevert(RegistryStatusReceiver.InvalidMetadata.selector);
-        forwarder.deliver(receiver, "", abi.encode(fresh()));
+        forwarder.deliver(receiver, "", abi.encode(fresh(), uint64(1)));
         vm.expectRevert(RegistryStatusReceiver.InvalidReport.selector);
-        forwarder.deliver(receiver, metadata(), bytes.concat(abi.encode(fresh()), hex"00"));
+        forwarder.deliver(receiver, metadata(), bytes.concat(abi.encode(fresh(), uint64(1)), hex"00"));
         vm.expectRevert(RegistryStatusReceiver.InvalidReport.selector);
         forwarder.deliver(receiver, metadata(), "");
     }
@@ -109,6 +114,7 @@ contract RegistryStatusReceiverTest is Test {
     }
 
     function testReplayAndObservationRollbackRejected() public {
+        vm.warp(block.timestamp + 1);
         RegistryStatusReceiver.Report memory report = fresh();
         deliver(report);
         vm.expectRevert(RegistryStatusReceiver.OutOfOrderReport.selector);

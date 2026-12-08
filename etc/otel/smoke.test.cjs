@@ -3,7 +3,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { spawn } = require('node:child_process');
-const { resolve } = require('node:path');
+const { join, resolve } = require('node:path');
+const { tmpdir } = require('node:os');
 const root = resolve(__dirname, '../..');
 const marker = 'FULL_TELEMETRY_FIXTURE';
 const schema = require('protobufjs').parse(`syntax = "proto3";
@@ -106,7 +107,7 @@ test('protected RPC/Safe origins never export credentials; ordinary requests sti
     await new Promise((resolve,reject) => get(${JSON.stringify(secretUrl)}, res => {res.resume();res.on('end',resolve);}).on('error',reject));
     await app.close();`);
   const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
-  const dir = mkdtempSync('/tmp/pr102-otel-');
+  const dir = mkdtempSync(join(tmpdir(), 'registry-otel-'));
   t.after(() => rmSync(dir, {recursive:true,force:true}));
   writeFileSync(dir+'/endpoint', secretUrl+'\n');
   for (const env of [
@@ -167,7 +168,7 @@ test('SIGTERM keeps telemetry alive during drain and preserves explicit exit sta
 
 test('startup refusal exits synchronously before initialization or queued work', async (t) => {
   const { mkdtempSync, existsSync, rmSync } = require('node:fs');
-  const dir = mkdtempSync('/tmp/otel-exit-contract-');
+  const dir = mkdtempSync(join(tmpdir(), 'otel-exit-contract-'));
   t.after(() => rmSync(dir, {recursive:true,force:true}));
   for (const enabled of [false, true]) {
     for (const cli of [false, true]) {

@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { CreTriggerError, type createCreTrigger } from "./cre-trigger.js";
+import { createHash, randomUUID } from "node:crypto";
 import type postgres from "postgres";
 import {
   checkSubmitAllowed,
@@ -71,6 +72,8 @@ export interface ChainClient {
    * leaves no hash in the DB, and sending again would anchor nothing new and burn gas.
    */
   anchoredBatch(batchId: string, contractAddress: string): Promise<AnchoredBatch | null>;
+  /** True when the old Receiver is paused and the batch is absent at the same finalized block. */
+  canMoveCreBatch?(batchId: string, receiver: string): Promise<boolean>;
   /**
    * Builds `submitRoot` calldata. Used when proposing to Safe.
    *
@@ -139,6 +142,9 @@ export interface PreparedSend {
 
 export interface AnchoredBatch {
   readonly root: string;
+  readonly manifestHash?: string;
+  readonly recordCount?: number;
+  readonly schemaVersion?: string;
   /** null when a completed search found no `RootSubmitted` log within the lookback range. */
   readonly txHash: string | null;
 }
@@ -250,6 +256,9 @@ interface PendingRow {
   readonly block_number: string | null;
   readonly block_hash: string | null;
   readonly attempts: number;
+  readonly cre_send_ready: boolean;
+  readonly cre_retry_requested: boolean;
+  readonly last_error?: string | null;
   readonly submitted_at: Date | null;
   readonly external_batch_id: string | null;
   readonly merkle_root: string | null;
@@ -391,10 +400,13 @@ async function claimPending(
   chainId: number,
   reorgWatchMs: number,
   recheckIntervalMs: number,
+  allowCreated = true,
+  recheckCre = false,
 ): Promise<PendingRow | undefined> {
   const [row] = await tx<PendingRow[]>`
     SELECT t.id, t.batch_id, t.state, t.tx_hash,
-           t.block_number, t.block_hash, t.attempts, t.submitted_at,
+           t.block_number, t.block_hash, t.attempts, t.submitted_at, t.last_error, t.cre_retry_requested,
+           (t.cre_next_attempt_at IS NULL OR t.cre_next_attempt_at <= now()) AS cre_send_ready,
            b.batch_id AS external_batch_id, b.merkle_root, b.manifest_hash,
            b.schema_version, b.record_count, t.contract_address, t.chain_search_failed_since
     FROM chain.transactions t
@@ -408,15 +420,21 @@ async function claimPending(
       -- otherwise be claimed again on every pass and hold back every row behind it.
       AND (t.retry_after IS NULL OR t.retry_after <= now())
       AND (
-        t.state IN ('created', 'submitted', 'included')
+        (t.state = 'created' AND (
+          (${allowCreated} AND (NOT ${recheckCre} OR t.cre_next_attempt_at IS NULL OR t.cre_next_attempt_at <= now()))
+          OR (${recheckCre} AND (t.attempts > 0 OR t.cre_retry_requested)
+              AND t.updated_at <= now() - ${recheckIntervalMs}::double precision * interval '1 millisecond')
+        ))
+        OR t.state IN ('submitted', 'included')
         OR (
           t.state = 'confirmed'
           AND ${stillRechecked(tx, reorgWatchMs, "claim")}
           AND t.updated_at < now() - ${`${Math.round(recheckIntervalMs / 1000)} seconds`}::interval
         )
       )
-    -- Rows needing progress first. Rechecks of confirmed rows come after.
-    ORDER BY (t.state = 'confirmed'), t.created_at
+    -- CRE rotates after every check so waiting attempts cannot starve newer sends or receipt checks.
+    ORDER BY (NOT ${recheckCre} AND t.state = 'confirmed'),
+             CASE WHEN ${recheckCre} THEN t.updated_at ELSE t.created_at END, t.created_at, t.id
     -- NO KEY UPDATE, not UPDATE: still exclusive between workers, but it lets the send ledger's
     -- foreign key check on this row pass while the send is recorded on another connection.
     FOR NO KEY UPDATE OF t SKIP LOCKED
@@ -485,6 +503,125 @@ export async function stepOnce(
 
     return trackPending(tx, chain, config, log, row);
   }) as Promise<StepResult>;
+}
+
+/**
+ * Reconcile before sending. Reserve the bounded HTTP attempt and its lookup credential together,
+ * then release the row before calling CRE. Receipts and finality use the normal tracking path.
+ */
+export async function stepCreOnce(
+  sql: postgres.Sql,
+  chain: ChainClient,
+  config: SubmitterConfig,
+  log: Log,
+  prepareTrigger: () => Promise<ReturnType<typeof createCreTrigger> | undefined>,
+): Promise<StepResult> {
+  const [queue] = await sql<{ ready: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM chain.transactions
+      WHERE chain_id = ${config.chainId} AND state = 'created'
+        AND (retry_after IS NULL OR retry_after <= now())
+        AND (cre_next_attempt_at IS NULL OR cre_next_attempt_at <= now())
+    ) AS ready
+  `;
+  const trigger = queue?.ready ? await prepareTrigger().catch(() => {
+    log({ level: "warn", msg: "anchor.cre.binding_unavailable" });
+    return undefined;
+  }) : undefined;
+  const step = await sql.begin(async (tx) => {
+    const row = await claimPending(tx, config.chainId, config.reorgWatchMs, config.recheckIntervalMs, trigger !== undefined, true);
+    if (!row) return { result: { handled: false } };
+    if (row.state !== "created") return { result: await trackPending(tx, chain, config, log, row) };
+    const { external_batch_id: batchId, merkle_root: root, manifest_hash: manifestHash, record_count: recordCount } = row;
+    const schemaVersion = Number(row.schema_version);
+    if (!batchId || !root || !manifestHash || !recordCount || !Number.isInteger(schemaVersion)
+      || schemaVersion < 1 || schemaVersion > 0xffffffff) {
+      return { result: await requireReconciliation(tx, log, row, "invalid_cre_batch") };
+    }
+    const reservedReceiver = trackedContractOf(row, config);
+    const reconciled = await reconcileBeforeSend(tx, chain, config, log, row, true, reservedReceiver);
+    if (reconciled) return { result: reconciled };
+    if (!row.cre_send_ready) {
+      await tx`UPDATE chain.transactions SET updated_at = now() WHERE id = ${row.id}`;
+      return { result: { handled: true, waiting: true } };
+    }
+    if (reservedReceiver !== config.contractAddress.toLowerCase()) {
+      if (!row.cre_retry_requested) {
+        return { result: await requireReconciliation(tx, log, row, "cre_receiver_changed") };
+      }
+      let canMove: boolean | undefined;
+      try {
+        canMove = await chain.canMoveCreBatch?.(batchId, reservedReceiver);
+      } catch (error) {
+        return { result: await recordFailedSearch(tx, config, log, row, "cre_receiver_cutover_check_failed", error) };
+      }
+      if (!canMove) {
+        return { result: await requireReconciliation(tx, log, row, "cre_receiver_cutover_unverified") };
+      }
+      const replacement = await reconcileBeforeSend(tx, chain, config, log, row, true);
+      if (replacement) return { result: replacement };
+    }
+    if (row.attempts >= config.maxAttempts) {
+      const rejection = row.last_error?.startsWith("cre_gateway_rejected:") ? row.last_error : undefined;
+      const reason = rejection ? "cre_gateway_rejected" : "cre_trigger_attempts_exhausted";
+      return { result: await requireReconciliation(tx, log, row, reason, rejection ?? reason) };
+    }
+    if (!trigger) {
+      await tx`
+        UPDATE chain.transactions
+        SET retry_after = now() + ${config.recheckIntervalMs}::double precision * interval '1 millisecond',
+            updated_at = now()
+        WHERE id = ${row.id}
+      `;
+      return { result: { handled: true, waiting: true } };
+    }
+
+    const lookupToken = trigger.issueLookupToken();
+    const lookupHash = createHash("sha256").update(lookupToken).digest("hex");
+    // A DON can read near the end of the lookup window and sign a report valid for up to an hour.
+    const lookupWindowMs = 10 * 60_000;
+    const reportWindowMs = row.attempts + 1 === config.maxAttempts ? 60 * 60_000 : 0;
+    const retryDelayMs = Math.max(config.dropTimeoutMs, lookupWindowMs + reportWindowMs);
+    await tx`
+      UPDATE chain.transactions
+      SET attempts = attempts + 1, cre_next_attempt_at = now() + ${retryDelayMs}::double precision * interval '1 millisecond',
+          cre_lookup_hash = ${lookupHash}, cre_lookup_until = now() + ${lookupWindowMs}::double precision * interval '1 millisecond',
+          contract_address = ${config.contractAddress.toLowerCase()}, cre_retry_requested = false,
+          last_error = NULL, updated_at = now()
+      WHERE id = ${row.id}
+    `;
+    return {
+      result: { handled: true, transactionId: row.id, from: "created", to: "created", waiting: true } satisfies StepResult,
+      batch: { batchId, root, manifestHash, recordCount, schemaVersion },
+      lookupToken,
+      lookupHash,
+    };
+  });
+  if (step.batch && trigger) {
+    const { workflowId, workflowEpoch } = trigger;
+    try {
+      const executionId = await trigger.send(step.batch, step.lookupToken);
+      log({ level: "info", msg: "anchor.cre.accepted", transactionId: step.result.transactionId, workflowId, workflowEpoch, executionId });
+    } catch (error) {
+      const reason = error instanceof CreTriggerError ? error.reason : "unexpected_failure";
+      // A gateway or intermediary 5xx can follow forwarding. Preserve the reservation for that outcome.
+      const definitelyRejected = /^http_status:(400|401|403|404|405|413|415|422|429)$/.test(reason);
+      if (definitelyRejected) {
+        await sql`
+          UPDATE chain.transactions
+          SET cre_lookup_hash = NULL, cre_lookup_until = NULL, last_error = ${`cre_gateway_rejected:${reason}`},
+              cre_next_attempt_at = CASE WHEN attempts < ${config.maxAttempts}
+                THEN now() + ${config.dropTimeoutMs}::double precision * interval '1 millisecond'
+                ELSE cre_next_attempt_at END,
+              updated_at = now()
+          WHERE id = ${step.result.transactionId} AND state = 'created' AND cre_lookup_hash = ${step.lookupHash}
+        `;
+      }
+      log({ level: "warn", msg: definitelyRejected ? "anchor.cre.rejected" : "anchor.cre.delivery_unknown",
+        transactionId: step.result.transactionId, workflowId, workflowEpoch, reason });
+    }
+  }
+  return step.result;
 }
 
 /** Proposals read back per pass. Bounded so one pass stays short; the rest rotate in next. */
@@ -1126,21 +1263,30 @@ async function reconcileBeforeSend(
   config: SubmitterConfig,
   log: Log,
   row: PendingRow,
+  verifyCommitment = false,
+  receiver = config.contractAddress.toLowerCase(),
 ): Promise<StepResult | null> {
   let anchored: AnchoredBatch | null;
   try {
-    // A new send goes to the configured contract, so that is the one asked.
-    anchored = await chain.anchoredBatch(row.external_batch_id!, config.contractAddress);
+    anchored = await chain.anchoredBatch(row.external_batch_id!, receiver);
   } catch (error) {
     // Without an answer the worker must not send. The row waits and is asked again later, until
     // the search has failed for too long.
     return recordFailedSearch(tx, config, log, row, "reconciliation_check_failed", error);
   }
+  if (!anchored) {
+    // Absence on the old Receiver is only the first read in a cutover.
+    if (receiver === config.contractAddress.toLowerCase()) await clearFailedSearch(tx, row);
+    return null;
+  }
   await clearFailedSearch(tx, row);
-  if (!anchored) return null;
 
   if (anchored.root !== row.merkle_root) {
     return requireReconciliation(tx, log, row, "batch_on_chain_with_different_root");
+  }
+  if (verifyCommitment && (anchored.manifestHash !== row.manifest_hash || anchored.recordCount !== row.record_count
+    || (anchored.txHash && anchored.schemaVersion !== row.schema_version))) {
+    return requireReconciliation(tx, log, row, "batch_on_chain_with_different_commitment");
   }
   if (!anchored.txHash) {
     return requireReconciliation(tx, log, row, "batch_on_chain_transaction_unknown");
@@ -1149,9 +1295,9 @@ async function reconcileBeforeSend(
   await tx`
     UPDATE chain.transactions
     SET state = 'submitted', tx_hash = ${anchored.txHash},
-        contract_address = ${config.contractAddress.toLowerCase()},
+        contract_address = ${receiver},
         submitted_at = COALESCE(submitted_at, now()),
-        last_error = 'reconciled_from_chain', updated_at = now()
+        last_error = 'reconciled_from_chain', cre_retry_requested = false, updated_at = now()
     WHERE id = ${row.id}
   `;
   log({ level: "warn", msg: "anchor.reconciled", transactionId: row.id, txHash: anchored.txHash });
@@ -1174,7 +1320,7 @@ async function requireReconciliation(
   // The search schedule ends here: a person decides, and a resubmission starts with none.
   await tx`
     UPDATE chain.transactions
-    SET state = 'reconciliation_required', last_error = ${lastError},
+    SET state = 'reconciliation_required', last_error = ${lastError}, cre_retry_requested = false,
         chain_search_failed_since = NULL, retry_after = NULL, updated_at = now()
     WHERE id = ${row.id}
   `;
@@ -2378,6 +2524,7 @@ async function applyMove(
               tx_hash = NULL, contract_address = NULL, block_number = NULL, block_hash = NULL,
               confirmations = 0, confirmed_at = NULL, submitted_at = NULL,
               chain_search_failed_since = NULL, retry_after = NULL, reorg_watch_until = NULL,
+              cre_lookup_hash = NULL, cre_lookup_until = NULL, cre_next_attempt_at = NULL, cre_retry_requested = false,
               last_error = ${`resubmitted_from_${request.state}`},
               ${clearMove(sp)},
               updated_at = now()

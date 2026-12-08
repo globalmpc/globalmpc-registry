@@ -6,11 +6,11 @@ const expected = { chainId: "5611", receiver: `0x${"12".repeat(20)}`, recordId: 
   registryVersion: "1", contentHash: `0x${"56".repeat(32)}`, observedAt: "100", validUntil: "400", sequence: "1", status: 2 };
 const config = { chainId: 5611, chainRpcUrl: "https://rpc.example" };
 const state = () => ({ ...expected, chainId: 5611n, registryVersion: 1n, observedAt: 100n, validUntil: 400n, sequence: 1n });
-beforeEach(() => { vi.clearAllMocks(); rpc.getChainId.mockResolvedValue(5611); rpc.getBlock.mockResolvedValue({ number: 55n, timestamp: 200n }); rpc.readContract.mockResolvedValue(state()); });
+beforeEach(() => { vi.clearAllMocks(); rpc.getChainId.mockResolvedValue(5611); rpc.getBlock.mockResolvedValue({ number: 55n, timestamp: 200n }); rpc.readContract.mockImplementation(async ({ functionName }) => functionName === "getState" ? state() : true); });
 describe("CRE receiver observation", () => {
   it("reads the dedicated CRE chain while retaining a different anchor chain", async () => {
     rpc.getChainId.mockResolvedValue(97);
-    rpc.readContract.mockResolvedValue({ ...state(), chainId: 97n });
+    rpc.readContract.mockResolvedValueOnce({ ...state(), chainId: 97n });
     expect(await inspectCreDelivery({ ...config, creChainId: 97, creChainRpcUrl: "https://cre.example" }, { ...expected, chainId: "97" }))
       .toMatchObject({ state: "matched", report: { chainId: "97" } });
     vi.clearAllMocks();
@@ -24,13 +24,23 @@ describe("CRE receiver observation", () => {
     rpc.getBlock.mockResolvedValue({ number: 56n, timestamp: 400n });
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "matched", fresh: false });
   });
+  it("does not report an observation as fresh after receiver invalidation", async () => {
+    rpc.readContract.mockResolvedValueOnce(state()).mockResolvedValueOnce(false);
+    expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "matched", fresh: false });
+  });
+  it("retains delivery evidence when a historical receiver lacks the freshness getter", async () => {
+    rpc.readContract.mockResolvedValueOnce(state()).mockRejectedValueOnce(new Error("function missing"));
+    expect(await inspectCreDelivery(config, expected)).toEqual({
+      state: "matched", checkedAt: "200", report: expected, fresh: null,
+    });
+  });
   it.each(["contentHash", "receiver", "recordId", "status", "sequence"])("does not claim a match when %s differs", async key => {
     const value = key === "status" ? 3 : key === "sequence" ? 2n : key === "receiver" ? `0x${"99".repeat(20)}` : `0x${"99".repeat(32)}`;
-    rpc.readContract.mockResolvedValue({ ...state(), [key]: value });
+    rpc.readContract.mockResolvedValueOnce({ ...state(), [key]: value });
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "different" });
   });
   it("reports an empty receiver separately", async () => {
-    rpc.readContract.mockResolvedValue({ ...state(), sequence: 0n });
+    rpc.readContract.mockResolvedValueOnce({ ...state(), sequence: 0n });
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "empty", report: null, fresh: false });
   });
   it("refuses a mismatched RPC chain before contract reads", async () => {

@@ -100,7 +100,7 @@ for (const route of ROUTES) {
   const operation: Record<string, unknown> = {
     operationId: route.operationId,
     summary: route.summary,
-    tags: [route.public ? "public" : "workspace"],
+    tags: [route.securityScheme === "creLookupToken" ? "cre" : route.public ? "public" : "workspace"],
     parameters,
     responses: {
       "200": {
@@ -135,7 +135,9 @@ for (const route of ROUTES) {
   if (route.action !== null) {
     operation["x-mpc-action"] = route.action;
   }
-  if (!route.public) {
+  if (route.securityScheme !== undefined) {
+    operation["security"] = [{ [route.securityScheme]: [] }];
+  } else if (!route.public) {
     // A service route also accepts a service token whose scopes include the route's scope.
     operation["security"] =
       route.serviceScope !== undefined
@@ -191,10 +193,16 @@ const document = {
   servers: [{ url: "/", description: "same-origin" }],
   tags: [
     { name: "public", description: "Unauthenticated public read. Uses a separate rate limit and projection." },
+    { name: "cre", description: "Chainlink CRE workflow operations." },
     { name: "workspace", description: "Authenticated workspace. The server makes the final authorization decision." },
   ],
   components: {
     securitySchemes: {
+      creLookupToken: {
+        type: "http",
+        scheme: "bearer",
+        description: "Short-lived lookup credential issued by the Registry worker for one reserved batch and receiver.",
+      },
       accountSession: {
         type: "http",
         scheme: "bearer",

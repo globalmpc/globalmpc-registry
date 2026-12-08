@@ -9,6 +9,7 @@ import {
   LOCAL_CHAIN_ID,
   SUPPORTED_CHAIN_IDS,
 } from "@mpc/domain";
+import type { CreTriggerConfig } from "./cre-trigger.js";
 import type { SubmitterConfig } from "./anchor-submitter.js";
 import {
   defaultFinalityTag,
@@ -32,7 +33,13 @@ import {
  */
 
 export interface AnchorEnv {
+  readonly ANCHOR_SUBMISSION_MODE?: string;
   readonly DATABASE_URL?: string;
+  readonly CRE_RECEIVER_ADDRESS?: string;
+  readonly CRE_TRIGGER_SIGNER_PRIVATE_KEY?: string;
+  readonly CRE_CHAIN_ID?: string;
+  readonly CRE_CHAIN_RPC_URL?: string;
+  readonly CRE_GATEWAY_URL?: string;
   readonly CHAIN_RPC_URL?: string;
   readonly CHAIN_ID?: string;
   readonly ANCHOR_CONTRACT_ADDRESS?: string;
@@ -58,7 +65,8 @@ export interface AnchorEnv {
 export interface AnchorConfig extends SubmitterConfig {
   readonly databaseUrl: string;
   readonly rpcUrl: string;
-  readonly signerPrivateKey: Hex;
+  readonly signerPrivateKey?: Hex;
+  readonly creTrigger?: Omit<CreTriggerConfig, "workflowId" | "workflowEpoch">;
   readonly pollIntervalMs: number;
   /** Blocks searched back for a `RootSubmitted` log. */
   readonly logLookbackBlocks: number;
@@ -90,6 +98,61 @@ function positiveInteger(env: AnchorEnv, key: keyof AnchorEnv, fallback: number)
     throw new Error(`${key} must be a positive integer`);
   }
   return value;
+}
+
+export function loadWorkerAnchorConfig(env: AnchorEnv): AnchorConfig {
+  return env.ANCHOR_SUBMISSION_MODE === "cre" ? loadCreAnchorConfig(env) : loadAnchorConfig(env);
+}
+
+function creGatewayUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("CRE_GATEWAY_URL must be an HTTPS Chainlink CRE gateway origin");
+  }
+  if (url.protocol !== "https:" || !url.hostname.endsWith(".cre.chain.link")
+    || url.username || url.password || url.port || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("CRE_GATEWAY_URL must be an HTTPS Chainlink CRE gateway origin");
+  }
+  return url;
+}
+
+export function loadCreAnchorConfig(env: AnchorEnv): AnchorConfig {
+  const receiver = required(env, "CRE_RECEIVER_ADDRESS").toLowerCase();
+  const privateKey = requiredSecret(env, "CRE_TRIGGER_SIGNER_PRIVATE_KEY") as Hex;
+  if (env.CRE_CHAIN_ID !== "97" || !/^0x[0-9a-f]{40}$/.test(receiver) || /^0x0+$/.test(receiver)) {
+    throw new Error("Invalid BSC testnet CRE batch configuration");
+  }
+  let signer: string;
+  try {
+    signer = privateKeyToAccount(privateKey).address;
+  } catch {
+    throw new Error("CRE_TRIGGER_SIGNER_PRIVATE_KEY is not a valid secp256k1 key");
+  }
+  assertNotDevKey("CRE_TRIGGER_SIGNER_PRIVATE_KEY", signer, 97);
+  return {
+    databaseUrl: requiredSecret(env, "DATABASE_URL"),
+    rpcUrl: requiredSecret(env, "CRE_CHAIN_RPC_URL"),
+    chainId: 97,
+    contractAddress: receiver,
+    creTrigger: { gateway: creGatewayUrl(env.CRE_GATEWAY_URL || "https://01.gateway.zone-a.cre.chain.link"), chainId: 97, receiver, privateKey },
+    confirmationDepth: 2,
+    finalityTag: "finalized",
+    logLookbackBlocks: 192_000,
+    maxAttempts: 3,
+    dropTimeoutMs: 60_000,
+    pollIntervalMs: 2000,
+    reorgWatchMs: 30 * 60 * 1000,
+    recheckIntervalMs: 15_000,
+    chainSearchRetryMs: 60_000,
+    chainSearchGiveUpMs: 60 * 60 * 1000,
+    gasLimit: 0n,
+    feeCapWei: 0n,
+    dailySpendCapWei: 0n,
+    eoaAllowedChainIds: [],
+    safeAddress: null,
+  };
 }
 
 export function loadAnchorConfig(env: AnchorEnv): AnchorConfig {

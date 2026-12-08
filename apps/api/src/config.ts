@@ -63,6 +63,8 @@ const schema = z.object({
       message: `CHAIN_ID must be one of ${describeChains(SUPPORTED_CHAIN_IDS)}`,
     }),
   // CRE delivery may target BSC Testnet while evidence anchoring stays on opBNB.
+  ANCHOR_SUBMISSION_CHAIN_ID: z.literal("97").optional(),
+  ANCHOR_SUBMISSIONS_ENABLED: z.enum(["true", "false"]).default("true"),
   CRE_CHAIN_ID: z.string().regex(/^(97|5611|31337)$/).optional(),
   CRE_CHAIN_RPC_URL: z.string().url().optional(),
   SESSION_SECRET: z.string().min(32, "SESSION_SECRET must be at least 32 characters"),
@@ -300,6 +302,8 @@ export interface AppConfig {
   readonly secretAudit: readonly SecretAudit[];
   readonly objectStore: ObjectStoreConfig;
   readonly chainRpcUrl: string | null;
+  readonly anchorChainId: number;
+  readonly anchorSubmissionsEnabled: boolean;
   readonly creChainId: number;
   readonly creChainRpcUrl: string | null;
   readonly governanceTokenAddress: string | null;
@@ -410,6 +414,10 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
 
   const value = parsed.data;
 
+  if (value.ANCHOR_SUBMISSION_CHAIN_ID && value.CHAIN_ID === BSC_MAINNET_CHAIN_ID) {
+    throw new ConfigError("ANCHOR_SUBMISSION_CHAIN_ID cannot select BSC testnet for a mainnet deployment");
+  }
+
   const objectStore = configureObjectStore(value);
 
   return {
@@ -417,6 +425,8 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     databaseUrl: value.DATABASE_URL,
     developmentGoogleWorkspace: value.DEPLOY_ENVIRONMENT === "develop" && value.CHAIN_ID === 5611,
     chainId: value.CHAIN_ID,
+    anchorChainId: Number(value.ANCHOR_SUBMISSION_CHAIN_ID ?? value.CHAIN_ID),
+    anchorSubmissionsEnabled: value.ANCHOR_SUBMISSIONS_ENABLED === "true",
     creChainId: Number(value.CRE_CHAIN_ID ?? value.CHAIN_ID),
     creChainRpcUrl: value.CRE_CHAIN_RPC_URL ?? (Number(value.CRE_CHAIN_ID ?? value.CHAIN_ID) === value.CHAIN_ID ? value.CHAIN_RPC_URL ?? null : null),
     sessionSecret: value.SESSION_SECRET,
