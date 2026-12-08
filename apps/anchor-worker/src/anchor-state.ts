@@ -52,7 +52,7 @@ export type Observation =
       readonly effectiveGasPrice: bigint;
       /**
        * L1 data fee (wei) charged on top of `gasUsed × effectiveGasPrice` — the receipt's `l1Fee`
-       * on OP-stack chains such as opBNB, 0 elsewhere. It follows the L1 gas price, not the L2
+       * on OP-stack chains, 0 elsewhere. It follows the L1 gas price, not the L2
        * one; left out, the daily cap would undercount every send by it.
        */
       readonly l1Fee: bigint;
@@ -200,7 +200,7 @@ function trackReceipt(input: TrackInput, observation: Extract<Observation, { kin
 
   const confirmations = confirmationsOf(blockNumber, input.headBlockNumber);
   const deepEnough = confirmations >= input.confirmationDepth;
-  // Depth alone is a block count, and block counts differ in time: 12 blocks are 3 s on opBNB.
+  // Depth alone is a block count, and block counts differ in time: block intervals vary by network.
   // The node's safe or finalized head is the chain's own statement that the block stays.
   const final = input.finalizedBlockNumber === null || blockNumber <= input.finalizedBlockNumber;
   const confirmed = deepEnough && final;
@@ -270,7 +270,7 @@ export interface SubmitGuardInput {
 /**
  * Submission mode.
  *
- * - `eoa` — the worker signs and sends directly. Local chain, or the opBNB testnet when opted in;
+ * - `eoa` — the worker signs and sends directly. Local chain only;
  *   never mainnet (`ANCHOR_EOA_CHAIN_IDS`).
  * - `safe_proposal` — creates a proposal only; does not execute. Humans collect signatures and
  *   execute in Safe. **A created proposal is not a submission.**
@@ -298,7 +298,7 @@ export function checkSubmitAllowed(
 ): SubmitGuard {
   if (!eoaSubmissionAllowed(input.chainId, input.eoaAllowedChainIds)) {
     // The Safe multisig holds the contract's ANCHOR_SUBMITTER_ROLE. Direct EOA submission is
-    // for the local chain and opted-in testnets only, and must never open in prod.
+    // for the local chain only, and must never open in prod.
     //
     // With a Safe address configured, create a proposal. Without one nothing can be done, and
     // that fact is not left silent.

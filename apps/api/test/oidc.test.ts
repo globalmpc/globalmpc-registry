@@ -241,7 +241,7 @@ describeDb("Google sign-in (WP4)", { timeout: 30_000 }, () => {
     it("classifies and opens an uploaded document with a development Google session", async () => {
       const steward = await sessionOf(await signIn(app, fx.stewardA));
       const token = await issueTestSession(fx.appSql, steward.subjectId, { firstFactor: "google", secondFactor: null });
-      const dev = await buildServer(loadConfig(oidcEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "5611" })), fx.appSql);
+      const dev = await buildServer(loadConfig(oidcEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "97" })), fx.appSql);
       try {
         for (const secondFactor of ["totp", "passkey"] as const) {
           const elevated = await issueTestSession(fx.appSql, steward.subjectId, { firstFactor: "google", secondFactor });
@@ -290,7 +290,7 @@ describeDb("Google sign-in (WP4)", { timeout: 30_000 }, () => {
       expect(identities[0]!.subject_id).toBe(response.json().subjectId);
       const session = await get("/api/v1/auth/session", holder.token);
       expect(response.json().subjectId).toBe(session.json().subjectId);
-      const dev = await buildServer(loadConfig(oidcEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "5611" })), fx.appSql);
+      const dev = await buildServer(loadConfig(oidcEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "97" })), fx.appSql);
       try {
         for (const token of [response.json().sessionToken,
           (await finish("google", await startSignIn("google"), { claims })).json().sessionToken]) {
@@ -329,7 +329,7 @@ describeDb("Google sign-in (WP4)", { timeout: 30_000 }, () => {
         try {
           const bound = await bindWalletByProof(dev, token, key.account);
           expect(bound.statusCode, bound.body).toBe(200);
-          expect(bound.json()).toMatchObject({ chainId: 5611, walletAddress: key.address, boundVia: "proof" });
+          expect(bound.json()).toMatchObject({ chainId: 97, walletAddress: key.address, boundVia: "proof" });
           const replacement = await bindWalletByProof(dev, token, newAccount().account, "rotation");
           expect(replacement.statusCode, replacement.body).toBe(403);
           expect(replacement.json().code).toBe("WALLET_PREVIOUS_SIGNATURE_REQUIRED");
@@ -797,7 +797,7 @@ describeDb("Google sign-in (WP4)", { timeout: 30_000 }, () => {
       expect(created.statusCode, created.body).toBe(200);
       expect(created.json()).toMatchObject({ role: "reviewer", projectId: fx.projectA, state: "pending" });
       const claims = { sub: googleSub(), email, email_verified: true, hd: "example.com" };
-      const dev = await buildServer(loadConfig(oidcEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "5611" })), fx.appSql);
+      const dev = await buildServer(loadConfig(oidcEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "97" })), fx.appSql);
       try {
         for (let visit = 0; visit < 2; visit++) {
           const login = await finish("google", await startSignIn("google"), { claims });

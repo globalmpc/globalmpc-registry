@@ -202,17 +202,17 @@ it("redacts RPC credentials when a step fails and still shuts down cleanly", asy
   expect(logs).toContain('"submissionMode":"blocked"');
   expect(state.sql.end).toHaveBeenCalledOnce();
 });
-it("reports the opBNB testnet as EOA only when it is opted in", async () => {
+it("blocks direct EOA submission on BSC Testnet even if listed", async () => {
   const modes: string[] = [];
-  for (const eoaAllowedChainIds of [[31337], [31337, 5611]]) {
+  for (const eoaAllowedChainIds of [[31337], [31337, 97]]) {
     vi.resetModules();
     vi.mocked(console.log).mockClear();
-    state.config.mockReturnValue({ ...config, chainId: 5611, eoaAllowedChainIds });
+    state.config.mockReturnValue({ ...config, chainId: 97, eoaAllowedChainIds });
     await import("../src/main.js");
     const logs = vi.mocked(console.log).mock.calls.flat().join("");
     modes.push(/"submissionMode":"([a-z_]+)"/.exec(logs)?.[1] ?? "missing");
   }
-  expect(modes).toEqual(["blocked", "eoa"]);
+  expect(modes).toEqual(["blocked", "blocked"]);
 });
 it("never reports mainnet as EOA, whatever list reaches it", async () => {
   state.config.mockReturnValue({ ...config, chainId: 56, eoaAllowedChainIds: [56] });
@@ -246,21 +246,21 @@ it("refuses to start when the configured contract cannot be registered", async (
 });
 
 it("refuses to start when the RPC endpoint serves another chain", async () => {
-  state.config.mockReturnValue({ ...config, chainId: 5611 });
-  state.rpcChainId.mockResolvedValue(97);
+  state.config.mockReturnValue({ ...config, chainId: 97 });
+  state.rpcChainId.mockResolvedValue(5611);
   vi.spyOn(process, "exit").mockImplementation(() => {
     throw new Error("exit");
   });
   await expect(import("../src/main.js")).rejects.toThrow("exit");
   expect(process.stderr.write).toHaveBeenCalledWith(
-    "CHAIN_RPC_URL serves chain 97, but CHAIN_ID is 5611; refusing to start\n",
+    "CHAIN_RPC_URL serves chain 5611, but CHAIN_ID is 97; refusing to start\n",
   );
   expect(state.step).not.toHaveBeenCalled();
 });
 it("refuses to start when the anchor contract address holds no code", async () => {
   // A send to an address without code succeeds and stores nothing; the batch would read as
   // anchored while no contract holds its root.
-  state.config.mockReturnValue({ ...config, chainId: 5611 });
+  state.config.mockReturnValue({ ...config, chainId: 97 });
   state.hasCode.mockResolvedValue(false);
   vi.spyOn(process, "exit").mockImplementation(() => {
     throw new Error("exit");
@@ -268,7 +268,7 @@ it("refuses to start when the anchor contract address holds no code", async () =
   await expect(import("../src/main.js")).rejects.toThrow("exit");
   expect(state.hasCode).toHaveBeenCalledWith(config.rpcUrl, config.contractAddress);
   expect(process.stderr.write).toHaveBeenCalledWith(
-    "ANCHOR_CONTRACT_ADDRESS has no contract code on chain 5611; refusing to start\n",
+    "ANCHOR_CONTRACT_ADDRESS has no contract code on chain 97; refusing to start\n",
   );
   expect(state.step).not.toHaveBeenCalled();
 });
@@ -307,10 +307,10 @@ it("exits with a readable configuration error before opening a database", async 
 });
 describe("finality tag at startup", () => {
   const refusal =
-    'CHAIN_RPC_URL does not answer the "safe" block tag (ANCHOR_FINALITY_TAG) on chain 5611; refusing to start\n';
+    'CHAIN_RPC_URL does not answer the "safe" block tag (ANCHOR_FINALITY_TAG) on chain 97; refusing to start\n';
 
   it("starts when the endpoint answers the configured tag", async () => {
-    state.config.mockReturnValue({ ...config, chainId: 5611, finalityTag: "safe" });
+    state.config.mockReturnValue({ ...config, chainId: 97, finalityTag: "safe" });
     await import("../src/main.js");
     expect(state.answersTag).toHaveBeenCalledWith(config.rpcUrl, "safe");
     expect(state.step).toHaveBeenCalled();
@@ -318,7 +318,7 @@ describe("finality tag at startup", () => {
 
   it("refuses to start when the endpoint has no block for the tag", async () => {
     // Every receipt would wait short of confirmed with finality_read_failed.
-    state.config.mockReturnValue({ ...config, chainId: 5611, finalityTag: "safe" });
+    state.config.mockReturnValue({ ...config, chainId: 97, finalityTag: "safe" });
     state.answersTag.mockResolvedValue(false);
     vi.spyOn(process, "exit").mockImplementation(() => {
       throw new Error("exit");
@@ -329,7 +329,7 @@ describe("finality tag at startup", () => {
   });
 
   it("refuses, saying the read failed and naming no URL, when the tag read fails", async () => {
-    state.config.mockReturnValue({ ...config, chainId: 5611, finalityTag: "safe" });
+    state.config.mockReturnValue({ ...config, chainId: 97, finalityTag: "safe" });
     state.answersTag.mockRejectedValue(new Error(`unknown block tag. URL: ${config.rpcUrl}`));
     vi.spyOn(process, "exit").mockImplementation(() => {
       throw new Error("exit");
@@ -338,7 +338,7 @@ describe("finality tag at startup", () => {
     const errors = vi.mocked(process.stderr.write).mock.calls.flat().join("");
     // A failed read may pass; the message does not claim the node lacks the tag.
     expect(errors).toBe(
-      'CHAIN_RPC_URL could not be asked for the "safe" block tag (ANCHOR_FINALITY_TAG) on chain 5611; refusing to start\n',
+      'CHAIN_RPC_URL could not be asked for the "safe" block tag (ANCHOR_FINALITY_TAG) on chain 97; refusing to start\n',
     );
     expect(errors).not.toContain("rpc.test");
     expect(state.step).not.toHaveBeenCalled();
@@ -352,17 +352,17 @@ describe("finality tag at startup", () => {
 });
 
 it("warns at startup about unsettled transactions left on another chain", async () => {
-  state.otherChains.mockResolvedValue([{ chainId: 5611, inFlight: 3, openSends: 1 }]);
+  state.otherChains.mockResolvedValue([{ chainId: 97, inFlight: 3, openSends: 1 }]);
   await import("../src/main.js");
   expect(state.otherChains).toHaveBeenCalledWith(state.sql, 31337, 1_800_000);
   const logs = vi.mocked(console.log).mock.calls.flat().join("");
   expect(logs).toContain('"msg":"anchor.other_chain_in_flight"');
-  expect(logs).toContain('"chains":[{"chainId":5611,"inFlight":3,"openSends":1}]');
+  expect(logs).toContain('"chains":[{"chainId":97,"inFlight":3,"openSends":1}]');
 });
 
 it("warns a CRE worker when batches are queued on the API's other chain", async () => {
   state.config.mockReturnValue({ ...config, chainId: 97, creTrigger: {} });
-  state.otherChains.mockResolvedValue([{ chainId: 5611, inFlight: 1, openSends: 0 }]);
+  state.otherChains.mockResolvedValue([{ chainId: 31337, inFlight: 1, openSends: 0 }]);
   state.creStep.mockImplementationOnce(async () => {
     state.signals.get("SIGTERM")!();
     return { handled: false };
@@ -371,7 +371,7 @@ it("warns a CRE worker when batches are queued on the API's other chain", async 
   expect(state.otherChains).toHaveBeenCalledWith(state.sql, 97, config.reorgWatchMs);
   const logs = vi.mocked(console.log).mock.calls.flat().join("");
   expect(logs).toContain('"msg":"anchor.other_chain_in_flight"');
-  expect(logs).toContain('"chains":[{"chainId":5611,"inFlight":1,"openSends":0}]');
+  expect(logs).toContain('"chains":[{"chainId":31337,"inFlight":1,"openSends":0}]');
 });
 
 it("stays quiet when no other chain has unsettled transactions", async () => {
@@ -384,7 +384,7 @@ it("warns again on a busy pass once the interval has passed", async () => {
   // A busy worker never has an idle pass: the warning must not depend on one.
   let now = 1_000_000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
-  state.otherChains.mockResolvedValue([{ chainId: 5611, inFlight: 1, openSends: 0 }]);
+  state.otherChains.mockResolvedValue([{ chainId: 97, inFlight: 1, openSends: 0 }]);
   let passes = 0;
   state.step.mockImplementation(async () => {
     passes += 1;

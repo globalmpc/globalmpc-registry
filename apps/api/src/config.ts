@@ -52,20 +52,20 @@ const schema = z.object({
    */
   WEB_ORIGIN: z.string().url(),
   WEB_ORIGINS: z.string().optional(),
-  // Only BSC mainnet 56, the opBNB testnet 5611 for the dev deployment, and the local chain 31337
+  // Only BSC mainnet 56, the BSC testnet 97 for the dev deployment, and the local chain 31337
   // are allowed (`@mpc/domain` chains). Anchoring on another chain splits the Explorer's
   // verification path. Plain digits only, as in the anchor worker: coercion would also read
-  // "0x15eb", " 56 " or "5.611e3" as a chain, and the two must agree on what a value means.
+  // "0x61", " 56 " or "5.611e3" as a chain, and the two must agree on what a value means.
   CHAIN_ID: z
     .string()
     .transform((raw) => (/^[0-9]+$/.test(raw) ? Number(raw) : Number.NaN))
     .refine((value) => isSupportedChainId(value), {
       message: `CHAIN_ID must be one of ${describeChains(SUPPORTED_CHAIN_IDS)}`,
     }),
-  // CRE delivery may target BSC Testnet while evidence anchoring stays on opBNB.
+  // CRE delivery may target BSC Testnet independently of the local development chain.
   ANCHOR_SUBMISSION_CHAIN_ID: z.literal("97").optional(),
   ANCHOR_SUBMISSIONS_ENABLED: z.enum(["true", "false"]).default("true"),
-  CRE_CHAIN_ID: z.string().regex(/^(97|5611|31337)$/).optional(),
+  CRE_CHAIN_ID: z.string().regex(/^(97|31337)$/).optional(),
   CRE_CHAIN_RPC_URL: z.string().url().optional(),
   SESSION_SECRET: z.string().min(32, "SESSION_SECRET must be at least 32 characters"),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -423,7 +423,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
   return {
     port: value.PORT,
     databaseUrl: value.DATABASE_URL,
-    developmentGoogleWorkspace: value.DEPLOY_ENVIRONMENT === "develop" && value.CHAIN_ID === 5611,
+    developmentGoogleWorkspace: value.DEPLOY_ENVIRONMENT === "develop" && value.CHAIN_ID === 97,
     chainId: value.CHAIN_ID,
     anchorChainId: Number(value.ANCHOR_SUBMISSION_CHAIN_ID ?? value.CHAIN_ID),
     anchorSubmissionsEnabled: value.ANCHOR_SUBMISSIONS_ENABLED === "true",

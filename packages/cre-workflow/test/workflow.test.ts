@@ -3,7 +3,7 @@ import { test, EvmMock, HttpActionsMock, REPORT_METADATA_HEADER_LENGTH } from "@
 import type { CronPayload, HTTPPayload } from "@chainlink/cre-sdk";
 import { bytesToHex, decodeAbiParameters, getAddress } from "viem";
 import {
-  BSC_TESTNET_SELECTOR, OPBNB_TESTNET_SELECTOR, chainSelector, validateConfig, ERRORS, MAX_REPORT_BYTES, executionKey, parseConfig, receiverReportAbi, validateReport, type Config,
+  BSC_TESTNET_SELECTOR, chainSelector, validateConfig, ERRORS, MAX_REPORT_BYTES, executionKey, parseConfig, receiverReportAbi, validateReport, type Config,
 } from "../src/protocol.js";
 import { initWorkflow, onAnchor, onCron } from "../src/workflow.js";
 import {
@@ -65,23 +65,9 @@ describe("SDKWorkflow", () => {
     expect(() => validateReport(JSON.stringify({ ...report, chainId: "5611" }), config)).toThrow(ERRORS.identity);
   });
 
-  test("routes dev reports to the opBNB 5611 capability with the same destination domain", () => {
-    const { config, report } = fixture();
-    config.chainId = "5611"; config.chainName = "binance_smart_chain-testnet-opbnb-1";
-    report.chainId = "5611";
-    expect(chainSelector(validateConfig(config))).toBe(OPBNB_TESTNET_SELECTOR);
-    respondWith(report);
-    let writes = 0;
-    EvmMock.testInstance(OPBNB_TESTNET_SELECTOR).writeReport = request => {
-      writes++;
-      expect(decodeReport(request.report!.rawReport)[0]).toBe(5611n);
-      return successfulDelivery();
-    };
-    expect(onCron(testRuntime(config), cronPayload())).toMatch(/^0x[0-9a-f]{64}$/);
-    expect(writes).toBe(1);
-    expect(() => validateConfig({ ...config, chainName: "anvil-devnet" })).toThrow(ERRORS.chain);
-    expect(() => validateConfig({ ...config, chainId: "56" })).toThrow(ERRORS.chain);
-    expect(() => validateReport(JSON.stringify({ ...report, chainId: "31337" }), config)).toThrow(ERRORS.identity);
+  test("rejects the retired chain and selector pair", () => {
+    const { config } = fixture();
+    expect(() => validateConfig({ ...config, chainId: "5611", chainName: "binance_smart_chain-testnet-opbnb-1" })).toThrow(ERRORS.chain);
   });
 
   test("signs the configured receiver epoch and derives a separate retry key after rotation", () => {

@@ -11,7 +11,7 @@ const describeDb = process.env["DATABASE_URL"] ? describe : describe.skip;
 /**
  * Public proofs and hash search report the chain an anchor was stored with.
  *
- * A deployment can move chains (the dev deployment from 31337 to opBNB testnet 5611). Anchors
+ * A deployment can move chains (the dev deployment from 31337 to BSC testnet 97). Anchors
  * made before the move stay on the chain they were sent on; answering with the API's current
  * CHAIN_ID would link their hashes to an explorer where they do not exist. The stored value
  * outranks the configured one in both directions, and only the transaction row the proof or
@@ -21,7 +21,7 @@ describeDb("public anchor chain", () => {
   let fx: TestFixture;
   /** The deployment that anchored, on the local chain. */
   let local: FastifyInstance;
-  /** The same database after the deployment moved to the opBNB testnet. */
+  /** The same database after the deployment moved to the BSC testnet. */
   let testnet: FastifyInstance;
   let entryVersionId: string;
   let batchRowId: string;
@@ -35,7 +35,7 @@ describeDb("public anchor chain", () => {
   beforeAll(async () => {
     fx = await setupFixture();
     local = await buildServer(loadConfig({ ...testEnv(), CHAIN_ID: "31337" }), fx.appSql);
-    testnet = await buildServer(loadConfig({ ...testEnv(), CHAIN_ID: "5611" }), fx.appSql);
+    testnet = await buildServer(loadConfig({ ...testEnv(), CHAIN_ID: "97" }), fx.appSql);
 
     const operator = await signIn(local, fx.operatorA);
     const approver = await signIn(local, fx.disclosureApproverA);
@@ -113,19 +113,19 @@ describeDb("public anchor chain", () => {
 
   it("a hash match states the stored chain; the top level stays the deployment's", async () => {
     const result = await searchOf(testnet);
-    expect(result.chainId).toBe(5611);
+    expect(result.chainId).toBe(97);
     expect(result.matches).toContainEqual(
       expect.objectContaining({ entryVersionId, transactionHash: txHash, chainId: 31337 }),
     );
   });
 
-  it("an anchor stored on 5611 reads as 5611, whatever the deployment's chain", async () => {
-    await fx.sql`UPDATE chain.transactions SET chain_id = 5611 WHERE batch_id = ${batchRowId}`;
+  it("an anchor stored on 97 reads as 97, whatever the deployment's chain", async () => {
+    await fx.sql`UPDATE chain.transactions SET chain_id = 97 WHERE batch_id = ${batchRowId}`;
     try {
       for (const app of [local, testnet]) {
-        expect((await proofOf(app)).chainId).toBe(5611);
+        expect((await proofOf(app)).chainId).toBe(97);
         expect((await searchOf(app)).matches).toContainEqual(
-          expect.objectContaining({ entryVersionId, chainId: 5611 }),
+          expect.objectContaining({ entryVersionId, chainId: 97 }),
         );
       }
     } finally {
@@ -138,10 +138,10 @@ describeDb("public anchor chain", () => {
     const replacement = `0x${randomUUID().replaceAll("-", "")}${randomUUID().replaceAll("-", "")}`;
     await fx.sql`
       INSERT INTO chain.transactions (id, batch_id, intent_key, chain_id, tx_hash, created_at)
-      SELECT ${randomUUID()}, b.id, ${`replace-${randomUUID()}`}, 5611, ${replacement}, now() + interval '1 second'
+      SELECT ${randomUUID()}, b.id, ${`replace-${randomUUID()}`}, 97, ${replacement}, now() + interval '1 second'
       FROM chain.anchor_batches b WHERE b.id = ${batchRowId}
     `;
     const proof = await proofOf(testnet);
-    expect(proof).toMatchObject({ chainId: 5611, transactionHash: replacement });
+    expect(proof).toMatchObject({ chainId: 97, transactionHash: replacement });
   });
 });

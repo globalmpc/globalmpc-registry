@@ -1,8 +1,8 @@
 #!/bin/sh
 # Separate invocation after services are healthy. Never part of migration or service startup.
 set -eu
-if [ "${DEPLOY_ENVIRONMENT:-}" != develop ] || [ "${CHAIN_ID:-}" != 5611 ]; then
-  echo 'dev demo requires develop and chain 5611' >&2
+if [ "${DEPLOY_ENVIRONMENT:-}" != develop ] || [ "${CHAIN_ID:-}" != 97 ]; then
+  echo 'dev demo requires develop and chain 97' >&2
   exit 1
 fi
 for v in DB_USER DB_PASSWORD DB_HOST DB_PORT DB_NAME DB_SSLMODE OBJECT_BUCKET OBJECT_REGION; do

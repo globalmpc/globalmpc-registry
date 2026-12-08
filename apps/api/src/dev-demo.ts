@@ -31,8 +31,8 @@ type Tx = postgres.TransactionSql;
 export class DemoSeedError extends Error {}
 
 export function assertDemoEnvironment(environment: string, chainId: string): void {
-  if (environment !== "develop" || chainId !== "5611") {
-    throw new DemoSeedError("Demo seed requires develop on opBNB testnet 5611");
+  if (environment !== "develop" || chainId !== "97") {
+    throw new DemoSeedError("Demo seed requires develop on BSC testnet 97");
   }
 }
 
@@ -334,13 +334,13 @@ async function finishEvidence(tx: Tx, ns: string, project: string, uploadId: str
   const payloadHash = hashAttestationPayload(payload);
   const account = privateKeyToAccount(generatePrivateKey());
   await tx`INSERT INTO core.wallet_identities(id,subject_id,wallet_address,chain_id,assurance_level,bound_at)
-    VALUES (${randomUUID()},${reviewer},${account.address.toLowerCase()},5611,'wallet_only',now())`;
+    VALUES (${randomUUID()},${reviewer},${account.address.toLowerCase()},97,'wallet_only',now())`;
   const issuedAt = BigInt(Math.floor(clock!.at.getTime() / 1000));
   const nonce = newSignatureNonce();
   const message = { attestationId: uuidToBytes32(attestation), schemaId: uuidToBytes32(schema), schemaVersion: 1,
     evidenceSnapshotHash: snapshot.hash, assignmentId: uuidToBytes32(assignment.id), credentialId: uuidToBytes32(credential),
     payloadHash, issuedAt, expiresAt: issuedAt + 600n, nonce };
-  const signature = await account.signTypedData(buildTypedData({ chainId: 5611 } as AppConfig, message));
+  const signature = await account.signTypedData(buildTypedData({ chainId: 97 } as AppConfig, message));
   const versions = await versionsInForce(tx, schema, project);
   const schemaEpoch = await loadSchemaActivationEpoch(tx, schema);
   await tx`INSERT INTO core.verification_attestations(id,case_id,assignment_id,credential_id,schema_id,attestation_type,claim_scope,evidence_snapshot_hash,

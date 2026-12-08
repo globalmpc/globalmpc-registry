@@ -10,19 +10,20 @@ const VALID = {
 };
 
 describe("loadConfig", () => {
-  it("separates CRE97 from the existing5611 anchor and never reuses its RPC for a different chain", () => {
-    const env = { ...VALID, CHAIN_ID: "5611", CHAIN_RPC_URL: "https://anchor.example" };
-    expect(loadConfig(env)).toMatchObject({ chainId: 5611, creChainId: 5611, creChainRpcUrl: env.CHAIN_RPC_URL });
-    expect(loadConfig({ ...env, CRE_CHAIN_ID: "97" })).toMatchObject({ chainId: 5611, creChainId: 97, creChainRpcUrl: null });
+  it("separates BSC Testnet CRE from the local anchor and never reuses its RPC for a different chain", () => {
+    const env = { ...VALID, CHAIN_ID: "31337", CHAIN_RPC_URL: "https://anchor.example" };
+    expect(loadConfig(env)).toMatchObject({ chainId: 31337, creChainId: 31337, creChainRpcUrl: env.CHAIN_RPC_URL });
+    expect(loadConfig({ ...env, CRE_CHAIN_ID: "97" })).toMatchObject({ chainId: 31337, creChainId: 97, creChainRpcUrl: null });
     expect(loadConfig({ ...env, CRE_CHAIN_ID: "97", CRE_CHAIN_RPC_URL: "https://cre.example" }))
-      .toMatchObject({ chainId: 5611, chainRpcUrl: env.CHAIN_RPC_URL, creChainId: 97, creChainRpcUrl: "https://cre.example" });
+      .toMatchObject({ chainId: 31337, chainRpcUrl: env.CHAIN_RPC_URL, creChainId: 97, creChainRpcUrl: "https://cre.example" });
+    expect(() => loadConfig({ ...env, CRE_CHAIN_ID: "5611" })).toThrow(ConfigError);
     expect(() => loadConfig({ ...env, CRE_CHAIN_ID: "56" })).toThrow(ConfigError);
     expect(() => loadConfig({ ...env, CRE_CHAIN_ID: "0x61" })).toThrow(ConfigError);
   });
 
   it("routes CRE batches to BSC testnet without changing the Registry wallet chain", () => {
-    expect(loadConfig({ ...VALID, CHAIN_ID: "5611", ANCHOR_SUBMISSION_CHAIN_ID: "97" }))
-      .toMatchObject({ chainId: 5611, anchorChainId: 97 });
+    expect(loadConfig({ ...VALID, CHAIN_ID: "97", ANCHOR_SUBMISSION_CHAIN_ID: "97" }))
+      .toMatchObject({ chainId: 97, anchorChainId: 97 });
     expect(loadConfig(VALID).anchorChainId).toBe(31337);
     expect(() => loadConfig({ ...VALID, CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "97" })).toThrow(/mainnet deployment/);
   });
@@ -115,15 +116,15 @@ describe("loadConfig", () => {
     );
   });
 
-  it("accepts only BSC mainnet, the opBNB testnet, and the local chain", () => {
+  it("accepts only BSC mainnet, the BSC testnet, and the local chain", () => {
     // 97 (BSC testnet) and 204 (opBNB mainnet) are near misses for the networks that are allowed.
-    for (const value of ["1", "97", "204"]) {
+    for (const value of ["1", "5611", "204"]) {
       expect(() => loadConfig({ ...VALID, CHAIN_ID: value }), value).toThrowError(/CHAIN_ID/);
     }
     expect(loadConfig({ ...VALID, CHAIN_ID: "56" }).chainId).toBe(56);
-    expect(loadConfig({ ...VALID, CHAIN_ID: "5611" }).chainId).toBe(5611);
+    expect(loadConfig({ ...VALID, CHAIN_ID: "97" }).chainId).toBe(97);
     // Number() reads each of these as a supported chain; only plain digits name one.
-    for (const value of ["0x15eb", " 56 ", "5.611e3"]) {
+    for (const value of ["0x61", " 56 ", "5.611e3"]) {
       expect(() => loadConfig({ ...VALID, CHAIN_ID: value }), value).toThrowError(/CHAIN_ID/);
     }
     expect(loadConfig({ ...VALID, CHAIN_ID: "31337" }).chainId).toBe(31337);

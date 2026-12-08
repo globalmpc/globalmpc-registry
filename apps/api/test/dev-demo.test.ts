@@ -15,8 +15,8 @@ import { setupFixture, signIn, testEnv, type TestFixture } from "./helpers/db.js
 
 describe("dev demo environment boundary", () => {
   it("accepts only an explicit development testnet deployment", () => {
-    expect(() => assertDemoEnvironment("develop", "5611")).not.toThrow();
-    for (const [environment, chain] of [["production", "5611"], ["staging", "5611"], ["develop", "56"], ["", "5611"], ["develop", "31337"]]) {
+    expect(() => assertDemoEnvironment("develop", "97")).not.toThrow();
+    for (const [environment, chain] of [["production", "97"], ["staging", "97"], ["develop", "56"], ["", "97"], ["develop", "31337"]]) {
       expect(() => assertDemoEnvironment(environment!, chain!)).toThrow();
     }
   });
@@ -42,7 +42,7 @@ describeDb("additive development fixtures", () => {
     expect(seedRole).toMatchObject({rolsuper:false,rolbypassrls:true});
     app = await buildServer(loadConfig(testEnv()), fx.appSql);
     // Two organizations have an administrator (company A's Registry operator, company B's own).
-    options = { environment: "develop", chainId: "5611", ownerOrganizationName: "Org Operator A", pollIntervalMs: 5, scanTimeoutMs: 3000 };
+    options = { environment: "develop", chainId: "97", ownerOrganizationName: "Org Operator A", pollIntervalMs: 5, scanTimeoutMs: 3000 };
   }, 30_000);
   afterAll(async () => {
     await app?.close(); await ownerSql?.end();
@@ -130,14 +130,14 @@ describeDb("additive development fixtures", () => {
     expect(computeContentHash(bytes!)).toBe(artifact!.content_hash);
     const [signer] = await fx.sql`SELECT w.subject_id,asn.subject_id AS reviewer FROM core.verification_attestations a
       JOIN core.assignments asn ON asn.id=a.assignment_id
-      JOIN core.wallet_identities w ON w.wallet_address=a.signer_wallet_address AND w.chain_id=5611
+      JOIN core.wallet_identities w ON w.wallet_address=a.signer_wallet_address AND w.chain_id=97
       WHERE a.limitations=${DEMO_LIMITATION} LIMIT 1`;
     expect(signer?.subject_id).toBe(signer?.reviewer);
     expect(signer?.subject_id).toBeTruthy();
     const [signed] = await fx.sql`SELECT a.*,r.nonce,r.issued_at,r.expires_at FROM core.verification_attestations a
       JOIN core.attestation_signature_requests r ON r.attestation_id=a.id
       WHERE a.limitations=${DEMO_LIMITATION} LIMIT 1`;
-    const recovered = await recoverAttestationSigner(loadConfig(testEnv({ CHAIN_ID: "5611" })), {
+    const recovered = await recoverAttestationSigner(loadConfig(testEnv({ CHAIN_ID: "97" })), {
       attestationId: uuidToBytes32(signed!.id), schemaId: uuidToBytes32(signed!.schema_id), schemaVersion: 1,
       assignmentId: uuidToBytes32(signed!.assignment_id), credentialId: uuidToBytes32(signed!.credential_id),
       evidenceSnapshotHash: signed!.evidence_snapshot_hash as Hex, payloadHash: signed!.payload_hash as Hex,

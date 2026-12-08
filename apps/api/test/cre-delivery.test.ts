@@ -2,19 +2,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { inspectCreDelivery } from "../src/services/cre-delivery.js";
 const rpc = vi.hoisted(() => ({ getChainId: vi.fn(), getBlock: vi.fn(), readContract: vi.fn() }));
 vi.mock("viem", async original => ({ ...await original<typeof import("viem")>(), createPublicClient: () => rpc }));
-const expected = { chainId: "5611", receiver: `0x${"12".repeat(20)}`, recordId: `0x${"34".repeat(32)}`,
+const expected = { chainId: "97", receiver: `0x${"12".repeat(20)}`, recordId: `0x${"34".repeat(32)}`,
   registryVersion: "1", contentHash: `0x${"56".repeat(32)}`, observedAt: "100", validUntil: "400", sequence: "1", status: 2 };
-const config = { chainId: 5611, chainRpcUrl: "https://rpc.example" };
-const state = () => ({ ...expected, chainId: 5611n, registryVersion: 1n, observedAt: 100n, validUntil: 400n, sequence: 1n });
-beforeEach(() => { vi.clearAllMocks(); rpc.getChainId.mockResolvedValue(5611); rpc.getBlock.mockResolvedValue({ number: 55n, timestamp: 200n }); rpc.readContract.mockImplementation(async ({ functionName }) => functionName === "getState" ? state() : true); });
+const config = { chainId: 97, chainRpcUrl: "https://rpc.example" };
+const state = () => ({ ...expected, chainId: 97n, registryVersion: 1n, observedAt: 100n, validUntil: 400n, sequence: 1n });
+beforeEach(() => { vi.clearAllMocks(); rpc.getChainId.mockResolvedValue(97); rpc.getBlock.mockResolvedValue({ number: 55n, timestamp: 200n }); rpc.readContract.mockImplementation(async ({ functionName }) => functionName === "getState" ? state() : true); });
 describe("CRE receiver observation", () => {
   it("reads the dedicated CRE chain while retaining a different anchor chain", async () => {
     rpc.getChainId.mockResolvedValue(97);
     rpc.readContract.mockResolvedValueOnce({ ...state(), chainId: 97n });
-    expect(await inspectCreDelivery({ ...config, creChainId: 97, creChainRpcUrl: "https://cre.example" }, { ...expected, chainId: "97" }))
+    expect(await inspectCreDelivery({ ...config, chainId: 31337, creChainId: 97, creChainRpcUrl: "https://cre.example" }, { ...expected, chainId: "97" }))
       .toMatchObject({ state: "matched", report: { chainId: "97" } });
     vi.clearAllMocks();
-    expect(await inspectCreDelivery({ ...config, creChainId: 97, creChainRpcUrl: null }, { ...expected, chainId: "97" }))
+    expect(await inspectCreDelivery({ ...config, chainId: 31337, creChainId: 97, creChainRpcUrl: null }, { ...expected, chainId: "97" }))
       .toMatchObject({ state: "not_configured" });
     expect(rpc.getChainId).not.toHaveBeenCalled();
   });
@@ -44,7 +44,7 @@ describe("CRE receiver observation", () => {
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "empty", report: null, fresh: false });
   });
   it("refuses a mismatched RPC chain before contract reads", async () => {
-    rpc.getChainId.mockResolvedValue(97);
+    rpc.getChainId.mockResolvedValue(5611);
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "unavailable" });
     expect(rpc.readContract).not.toHaveBeenCalled();
   });

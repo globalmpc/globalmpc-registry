@@ -12,8 +12,8 @@ def aws(*args):
 
 
 def run(stack):
-    if os.environ.get("DEPLOY_ENVIRONMENT") != "develop" or os.environ.get("CHAIN_ID") != "5611":
-        raise RuntimeError("Demo seed requires develop and chain 5611")
+    if os.environ.get("DEPLOY_ENVIRONMENT") != "develop" or os.environ.get("CHAIN_ID") != "97":
+        raise RuntimeError("Demo seed requires develop and chain 97")
     response = aws("cloudformation", "describe-stacks", "--stack-name", stack)
     outputs = {item["OutputKey"]: item["OutputValue"] for item in response["Stacks"][0]["Outputs"]}
     command = shlex.split(outputs["RunTaskCommand"])

@@ -1,7 +1,7 @@
 # `@mpc/cre-workflow` — Registry → Chainlink CRE proof of concept
 
 A TypeScript Chainlink CRE workflow built on the official `@chainlink/cre-sdk` **1.24.0**
-(pinned). It uses the Cron, HTTP, consensus, signed-report and EVM capabilities. The allowlisted chains are BSC Testnet (97), local Anvil (31337) and opBNB testnet (5611); mismatched chain/name pairs and every other chain are rejected. A registered chain selector does not establish CRE DON capability availability.
+(pinned). It uses the Cron, HTTP, consensus, signed-report and EVM capabilities. The allowlisted chains are BSC Testnet (97) and local Anvil (31337); mismatched chain/name pairs and every other chain are rejected. A registered chain selector does not establish CRE DON capability availability.
 It runs on a CRE DON, not on our servers, so it lives under `packages/` as a deployable
 artifact (see the placement rule in `CONTRIBUTING.md`). Request and report shapes come
 from `@mpc/api-contract/cre`, the same schemas the API route uses.
@@ -52,7 +52,7 @@ generating timestamps or consuming sequence numbers. A previously issued report 
   (including a bare `?`), fragments, percent-encoding, dot segments and ports outside
   1–65535 are rejected. The CRE HTTP capability does not follow redirects and the workflow
   rejects non-2xx responses, so configure a direct endpoint.
-- `chainName`/`chainId` must be `anvil-devnet`/`31337`, `binance_smart_chain-testnet`/`97` or `binance_smart_chain-testnet-opbnb-1`/`5611`; the receiver must be a nonzero
+- `chainName`/`chainId` must be `anvil-devnet`/`31337` or `binance_smart_chain-testnet`/`97`; the receiver must be a nonzero
   20-byte address and is canonicalised to lowercase.
 - `ttlSeconds` is 1–3600, `gasLimit` a positive uint64, `schedule` 1–100 UTF-8 bytes and
   `publicKey` 1–200 UTF-8 bytes. The configuration document is at most 16 KiB and must be a
@@ -148,7 +148,7 @@ nonzero lowercase hex; `0 < validUntil − observedAt ≤ ttlSeconds ≤ 3600`. 
 2=needs-review, 3=revoked, 5=unavailable; 4 is reserved by the receiver and not emitted by
 the API. `validUntil` is a transport deadline, not a licence or professional-approval expiry.
 
-The official chain-selectors registry pins Anvil to `7759470850252068959` and opBNB testnet 5611 to `13274425992935471758`. The EVM client uses the selector for the validated chain/name pair.
+The official chain-selectors registry pins Anvil to `7759470850252068959`. The EVM client uses the selector for the validated chain/name pair.
 
 ### Batch commitments
 

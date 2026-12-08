@@ -80,7 +80,7 @@ moved to the project filesystem. No live/user database contents were deleted.
 
 | Case | Identity / authority | Input and time scope | Expected outcome |
 | --- | --- | --- | --- |
-| New demo | Explicit develop/5611 seed, migration owner | Exact demo project; project-scoped catalog and stage policy | Real evaluator computes reviewed/required counts; fixture approval is labelled synthetic |
+| New demo | Explicit develop seed, migration owner | Exact demo project; project-scoped catalog and stage policy | Real evaluator computes reviewed/required counts; fixture approval is labelled synthetic |
 | Completed legacy demo | Existing completed seed provenance | Retain claims, signatures, user edits and published versions; add definitions and a new assessment | Coverage exists; unpinned legacy claims do not become newly reviewed evidence |
 | Other project / tenant | Runtime application role with transaction-local RLS | Global definitions or definitions naming that exact project only | Demo policy/catalog cannot supply readiness, claims, signing versions or public live warnings elsewhere |
 | Frozen publication | Historical approved snapshot | Compare current policy IDs through the same scoped selection used privately | No rewriting of frozen JSON, signatures or hashes |

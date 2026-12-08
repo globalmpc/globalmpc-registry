@@ -10,14 +10,14 @@ it("binds real reviewer signatures to publication, rejects tampering, and labels
  const payload={findings:[],citations:[],limitations:"Synthetic review",claimScope:[id]};
  const snapshot={snapshotVersion:"3",claimIds:[id],artifactIds:[],receiptIds:[],claims:[]};
  const payloadHash=hashProjection(payload), evidenceSnapshotHash=hashProjection(snapshot);
- const typedData={domain:{name:"MPC Verification Attestation",version:"1",chainId:5611},types:ATTESTATION_EIP712_TYPES,primaryType:"Attestation" as const,message:{
+ const typedData={domain:{name:"MPC Verification Attestation",version:"1",chainId:97},types:ATTESTATION_EIP712_TYPES,primaryType:"Attestation" as const,message:{
   attestationId:`0x${id.replaceAll("-","").padEnd(64,"0")}` as `0x${string}`,
   schemaId:`0x${'1'.repeat(64)}` as `0x${string}`,schemaVersion:"1",evidenceSnapshotHash,
   assignmentId:`0x${'2'.repeat(64)}` as `0x${string}`,credentialId:`0x${'3'.repeat(64)}` as `0x${string}`,
   payloadHash,issuedAt:"1000",expiresAt:"2000",nonce:`0x${'4'.repeat(64)}` as `0x${string}`,
  }};
  const signature=await account.signTypedData(typedData as never);
- const review={attestationId:id,...payload,payloadHash,evidenceSnapshotHash,evidenceSnapshot:snapshot,signer:account.address,signature,signingEnvelope:{typedData:{...typedData,domain:{...typedData.domain,chainId:"5611"}}}};
+ const review={attestationId:id,...payload,payloadHash,evidenceSnapshotHash,evidenceSnapshot:snapshot,signer:account.address,signature,signingEnvelope:{typedData:{...typedData,domain:{...typedData.domain,chainId:"97"}}}};
  const bundle={bundleVersion:"1",documents:[],reviews:[review]};
  const bundleHash=hashProjection(bundle);
  const projection={reviewCommitment:{bundleHash,version:"1",reviewCount:"1",independentlyVerifiableCount:"1"}};

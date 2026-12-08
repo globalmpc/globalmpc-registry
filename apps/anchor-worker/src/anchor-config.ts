@@ -200,7 +200,7 @@ export function loadAnchorConfig(env: AnchorEnv): AnchorConfig {
   const dailySpendCapWei = loadDailySpendCap(env);
 
   function loadEoaAllowedChains() {
-    // Solo EOA submission is for the local chain and, by explicit opt-in, the opBNB testnet. On
+    // Solo EOA submission is for the local chain. On
     // mainnet the Safe multisig holds the submitter role, and a setting must not be able to open a
     // path around it — so listing any other chain refuses startup instead of relying on the
     // default. The default stays the local chain alone: a testnet signer is a funded key, and
@@ -290,7 +290,7 @@ export function loadAnchorConfig(env: AnchorEnv): AnchorConfig {
  *
  * Unset or empty takes the chain's default: `safe` on shared chains, `none` on the local chain.
  * Anything else but the three names refuses startup: a typo read as `none` would quietly confirm
- * on depth alone, which on opBNB is 3 s.
+ * on block depth alone.
  */
 function loadFinalityTag(env: AnchorEnv, chainId: number): FinalityTag {
   const raw = env.ANCHOR_FINALITY_TAG;

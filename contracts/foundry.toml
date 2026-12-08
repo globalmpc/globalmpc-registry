@@ -34,4 +34,3 @@ fail_on_revert = false
 [rpc_endpoints]
 bsc_testnet = "${BSC_TESTNET_RPC_URL}"
 bsc = "${BSC_RPC_URL}"
-opbnb_testnet = "${OPBNB_TESTNET_RPC_URL}"

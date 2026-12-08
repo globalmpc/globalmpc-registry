@@ -471,7 +471,7 @@ describe("AC-23 — inclusion proof also returns what it does not prove", () => 
       proof: [],
       root: "0x" + "33".repeat(32),
       batchId: "0x" + "44".repeat(32),
-      chainId: 5611,
+      chainId: 97,
       contractAddress: "0x" + "66".repeat(20),
       transactionHash: "0x" + "55".repeat(32),
       blockNumber: 1,

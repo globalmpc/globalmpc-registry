@@ -117,7 +117,7 @@ describeDb("notifications", () => {
     `;
     expect(Number(otherRead!.count)).toBe(0);
 
-    const dev = await buildServer(loadConfig(testEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "5611" })), fx.appSql);
+    const dev = await buildServer(loadConfig(testEnv({ DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "97" })), fx.appSql);
     try {
       const token = await issueTestSession(fx.appSql, secondSubject, { firstFactor: "google", secondFactor: null });
       const headers = bearer(token);
