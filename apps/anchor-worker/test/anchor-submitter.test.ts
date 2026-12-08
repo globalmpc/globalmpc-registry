@@ -13,6 +13,7 @@ import {
   shouldBackOff,
   spentTodayWei,
   stepOnce,
+  stepCreOnce,
   type ChainClient,
   feeCeilingOf,
   type FeeQuote,
@@ -328,6 +329,140 @@ describeDb("anchor submission and finality", () => {
         ${`anchor:${batchExternalId}`}, ${CHAIN_ID}, 'created'
       )
     `;
+  });
+
+  it("rotates an older CRE delivery check behind a newer send-ready batch", async () => {
+    const olderId = randomUUID();
+    const olderBatchId = randomUUID();
+    const olderBatchHash = `0x${olderBatchId.replaceAll("-", "").repeat(2)}`;
+    await sql`
+      INSERT INTO chain.anchor_batches (
+        id, batch_id, merkle_root, manifest_hash, manifest_object_key, schema_version, record_count
+      ) VALUES (${olderBatchId}, ${olderBatchHash}, ${ROOT}, ${MANIFEST}, 'manifests/older.json', '1', 2)
+    `;
+    await sql`
+      INSERT INTO chain.transactions (
+        id, batch_id, intent_key, chain_id, state, attempts, created_at, updated_at, cre_next_attempt_at
+      ) VALUES (
+        ${olderId}, ${olderBatchId}, ${`anchor:${olderBatchHash}`}, ${CHAIN_ID}, 'created', 1,
+        now() - interval '1 minute', now() - interval '1 minute', now() + interval '10 minutes'
+      )
+    `;
+
+    const sent: string[] = [];
+    const prepareTrigger = async () => ({
+      issueLookupToken: () => "r".repeat(43),
+      send: async (batch: { batchId: string }) => {
+        sent.push(batch.batchId);
+        return TX_HASH;
+      },
+      workflowId: "test-workflow",
+      workflowEpoch: "1",
+    });
+    // Rechecks stay eligible immediately in this fixture, so ordering alone must rotate.
+    await stepCreOnce(sql, chain, config, log, prepareTrigger);
+    expect(sent).toEqual([]);
+    await stepCreOnce(sql, chain, config, log, prepareTrigger);
+    expect(sent).toEqual([batchExternalId]);
+  });
+
+  it.each([
+    { lookup: "found", state: "submitted", reason: "reconciled_from_chain" },
+    { lookup: "absent", state: "reconciliation_required", reason: "cre_receiver_changed" },
+    { lookup: "failed", state: "created", reason: "reconciliation_check_failed" },
+    { lookup: "in flight", state: "created", reason: null },
+  ])("keeps a CRE batch on its previous Receiver when the lookup is $lookup", async ({ lookup, state, reason }) => {
+    const previousReceiver = `0x${"bb".repeat(20)}`;
+    await sql`
+      UPDATE chain.transactions
+      SET contract_address = ${previousReceiver}, attempts = 1,
+          cre_next_attempt_at = CASE WHEN ${lookup === "in flight"} THEN now() + interval '10 minutes' ELSE now() END
+      WHERE id = ${transactionId}
+    `;
+    const originalCommitment = { root: ROOT, txHash: TX_HASH, manifestHash: MANIFEST, recordCount: 2, schemaVersion: "1" };
+    chain.anchoredOn = previousReceiver;
+    if (lookup === "found") chain.anchored = originalCommitment;
+    if (lookup === "failed") chain.anchoredFailOn = previousReceiver;
+
+    const prepareTrigger = async () => ({
+      issueLookupToken: () => { throw new Error("A new Receiver must not get a lookup token"); },
+      send: async () => { throw new Error("A new Receiver must not receive this batch"); },
+      workflowId: "replacement-workflow",
+      workflowEpoch: "1",
+    });
+    const result = await stepCreOnce(sql, chain, config, log, prepareTrigger);
+    if (reason) expect(result.reason).toBe(reason);
+    expect(chain.anchoredAsked).toEqual([previousReceiver]);
+    const [row] = await sql`
+      SELECT state, contract_address, tx_hash, attempts FROM chain.transactions WHERE id = ${transactionId}
+    `;
+    expect(row).toMatchObject({
+      state, contract_address: previousReceiver, tx_hash: lookup === "found" ? TX_HASH : null, attempts: 1,
+    });
+  });
+
+  it.each([false, true, "transient RPC failure"] as const)("requires finalized cutover evidence for a manual CRE retry (%s)", async (outcome) => {
+    const verified = outcome !== false;
+    const previousReceiver = `0x${"bb".repeat(20)}`;
+    await sql`
+      UPDATE chain.transactions SET contract_address = ${previousReceiver},
+        cre_retry_requested = true
+      WHERE id = ${transactionId}
+    `;
+    const checked: string[] = [];
+    const sent: string[] = [];
+    const creChain = Object.assign(chain, { canMoveCreBatch: async (id: string, receiver: string) => {
+      expect(id).toBe(batchExternalId);
+      checked.push(receiver);
+      return verified;
+    } });
+    const prepare = async () => ({
+      issueLookupToken: () => "r".repeat(43),
+      send: async (batch: { batchId: string }) => { sent.push(batch.batchId); return TX_HASH; },
+      workflowId: "replacement",
+      workflowEpoch: "1",
+    });
+    if (outcome === "transient RPC failure") {
+      chain.anchoredError = new Error("RPC temporarily unavailable");
+      const failed = await stepCreOnce(sql, creChain, config, log, prepare);
+      expect(failed.reason).toBe("reconciliation_check_failed");
+      chain.anchoredError = null;
+      chain.anchoredAsked.length = 0;
+    }
+    const result = await stepCreOnce(sql, creChain, config, log, prepare);
+    expect(chain.anchoredAsked).toEqual(verified ? [previousReceiver, config.contractAddress] : [previousReceiver]);
+    expect(checked).toEqual([previousReceiver]);
+    expect(sent).toEqual(verified ? [batchExternalId] : []);
+    const [row] = await sql`SELECT state, contract_address FROM chain.transactions WHERE id = ${transactionId}`;
+    expect(row).toMatchObject(verified
+      ? { state: "created", contract_address: config.contractAddress }
+      : { state: "reconciliation_required", contract_address: previousReceiver });
+    if (!verified) expect(result.reason).toBe("cre_receiver_cutover_unverified");
+  });
+
+  it.each(["finalized cutover check", "replacement lookup"])("keeps the CRE failure window across a failed %s", async (failingRead) => {
+    const previousReceiver = `0x${"bb".repeat(20)}`;
+    await sql`
+      UPDATE chain.transactions
+      SET contract_address = ${previousReceiver}, cre_retry_requested = true,
+          chain_search_failed_since = now() - interval '2 hours'
+      WHERE id = ${transactionId}
+    `;
+    if (failingRead === "replacement lookup") chain.anchoredFailOn = config.contractAddress;
+    const creChain = Object.assign(chain, { canMoveCreBatch: async () => {
+      if (failingRead === "finalized cutover check") throw new Error("finalized RPC unavailable");
+      return true;
+    } });
+    const prepareTrigger = async () => ({
+      issueLookupToken: () => { throw new Error("A failed cutover must not issue a credential"); },
+      send: async () => { throw new Error("A failed cutover must not submit the batch"); },
+      workflowId: "replacement",
+      workflowEpoch: "1",
+    });
+    const result = await stepCreOnce(sql, creChain, config, log, prepareTrigger);
+    expect(result).toMatchObject({ to: "reconciliation_required", reason: "chain_search_unavailable" });
+    const [row] = await sql`SELECT state, contract_address, attempts FROM chain.transactions WHERE id = ${transactionId}`;
+    expect(row).toMatchObject({ state: "reconciliation_required", contract_address: previousReceiver, attempts: 0 });
   });
 
   async function stateOf() {

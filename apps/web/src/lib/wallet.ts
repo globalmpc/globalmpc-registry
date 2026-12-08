@@ -192,6 +192,12 @@ const CHAIN_PARAMS: Readonly<Partial<Record<number, ChainParams>>> = {
     rpcUrls: ["https://bsc-rpc.publicnode.com"],
     blockExplorerUrls: ["https://bscscan.com"],
   },
+  97: {
+    chainName: "BSC Testnet",
+    nativeCurrency: { name: "tBNB", symbol: "tBNB", decimals: 18 },
+    rpcUrls: ["https://bsc-testnet-dataseed.bnbchain.org"],
+    blockExplorerUrls: ["https://testnet.bscscan.com"],
+  },
   5611: {
     chainName: "opBNB Testnet",
     nativeCurrency: { name: "tBNB", symbol: "tBNB", decimals: 18 },
@@ -204,7 +210,7 @@ const CHAIN_PARAMS: Readonly<Partial<Record<number, ChainParams>>> = {
     rpcUrls: ["http://127.0.0.1:8545"],
     blockExplorerUrls: [],
   },
-} satisfies Record<SupportedChainId, ChainParams>;
+} satisfies Record<SupportedChainId | 97, ChainParams>;
 
 export function chainDisplayName(chainId: number): string {
   return CHAIN_PARAMS[chainId]?.chainName ?? `chain ${chainId}`;

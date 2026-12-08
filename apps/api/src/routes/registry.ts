@@ -20,7 +20,7 @@ import {
   publishRegistryDraftRequest,
 } from "@mpc/api-contract";
 import type { AppConfig } from "../config.js";
-import { badRequest, conflict, forbidden, notFound, unprocessable } from "../errors.js";
+import { badRequest, conflict, forbidden, notFound, unavailable, unprocessable } from "../errors.js";
 import { capRows } from "../list-window.js";
 import {
   assertAuthorized,
@@ -582,6 +582,9 @@ export async function registerRegistryRoutes(
       sessionFacts(session),
     );
 
+    if (!config.anchorSubmissionsEnabled) {
+      throw unavailable("ANCHOR_SUBMISSIONS_UNAVAILABLE", "Batch submission is currently unavailable.");
+    }
     const { requestId, asOf, correlationId } = request.context;
     const requestHash = hashRequest(request);
 
@@ -616,7 +619,7 @@ export async function registerRegistryRoutes(
             id, batch_id, intent_key, chain_id, state
           ) VALUES (
             ${randomUUID()}, ${batchRowId},
-            ${`anchor:${batch.batchId}`}, ${config.chainId}, 'created'
+            ${`anchor:${batch.batchId}`}, ${config.anchorChainId}, 'created'
           )
         `;
 
@@ -763,7 +766,7 @@ export async function registerRegistryRoutes(
         manifestHash: row.manifest_hash,
         recordCount: row.record_count,
         createdAt: row.created_at.toISOString(),
-        chainId: row.chain_id ?? config.chainId,
+        chainId: row.chain_id ?? config.anchorChainId,
         // No transaction row means it has not been created yet. It must not look like success.
         confirmationState: row.state ?? "created",
         transactionHash: row.tx_hash,
@@ -821,6 +824,9 @@ export async function registerRegistryRoutes(
         sessionFacts(session),
       );
 
+      if (!config.anchorSubmissionsEnabled) {
+        throw unavailable("ANCHOR_SUBMISSIONS_UNAVAILABLE", "Batch submission is currently unavailable.");
+      }
       const { requestId, asOf, correlationId } = request.context;
       const requestHash = hashRequest(request);
 
@@ -860,18 +866,21 @@ export async function registerRegistryRoutes(
           // row onto the requested chain if the old contract lacks the batch, or drops the
           // request and reconciles the batch it found.
           const fromChainId = transaction.chain_id;
-          if (fromChainId !== config.chainId) {
+          if (fromChainId !== config.anchorChainId) {
+            if (config.anchorChainId !== config.chainId) {
+              throw conflict("ANCHOR_CHAIN_MOVE_BLOCKED", "CRE batch submission does not move historical batches between chains");
+            }
             // A testnet deployment must not move a mainnet batch, nor the reverse: the record
             // would claim an anchor on a network of another standing. The old chain's worker checks
             // the same rule again before it moves anything (`processChainMoves`).
-            if (!sameChainEnvironment(fromChainId, config.chainId)) {
+            if (!sameChainEnvironment(fromChainId, config.anchorChainId)) {
               throw conflict(
                 "ANCHOR_CHAIN_MOVE_BLOCKED",
                 "This batch was recorded on a network of another environment (mainnet/testnet)",
                 {
                   reason: "cross_environment",
                   transactionChainId: fromChainId,
-                  currentChainId: config.chainId,
+                  currentChainId: config.anchorChainId,
                 },
               );
             }
@@ -891,7 +900,7 @@ export async function registerRegistryRoutes(
                 {
                   reason: "other_transaction",
                   transactionChainId: fromChainId,
-                  currentChainId: config.chainId,
+                  currentChainId: config.anchorChainId,
                 },
               );
             }
@@ -910,7 +919,7 @@ export async function registerRegistryRoutes(
             // old chain's worker last saw of it. Touching the row (`updated_at`) would void the
             // check that worker may be part way through — it moves a row only if the row is
             // exactly as it checked it — and a repeated click is not a new decision to audit.
-            if (transaction.move_to_chain_id === config.chainId) {
+            if (transaction.move_to_chain_id === config.anchorChainId) {
               return moveResponse(transaction);
             }
 
@@ -920,7 +929,7 @@ export async function registerRegistryRoutes(
               { move_requested_at: Date; move_checked_at: Date | null; move_wait_reason: string | null }[]
             >`
               UPDATE chain.transactions
-              SET move_to_chain_id = ${config.chainId}, move_requested_at = now(),
+              SET move_to_chain_id = ${config.anchorChainId}, move_requested_at = now(),
                   move_checked_at = NULL, move_wait_reason = NULL, updated_at = now()
               WHERE id = ${transaction.id}
               RETURNING move_requested_at, move_checked_at, move_wait_reason
@@ -937,7 +946,7 @@ export async function registerRegistryRoutes(
               requestIp: request.clientIp,
               detail: {
                 fromChainId,
-                toChainId: config.chainId,
+                toChainId: config.anchorChainId,
                 state: transaction.state,
                 ...(transaction.move_to_chain_id === null
                   ? {}
@@ -945,12 +954,13 @@ export async function registerRegistryRoutes(
               },
             });
 
-            return moveResponse({ move_to_chain_id: config.chainId, ...requested! });
+            return moveResponse({ move_to_chain_id: config.anchorChainId, ...requested! });
           }
 
           // Resets the attempt count to 0. A person checked the cause and decided, so the
           // previous attempts' cap is not inherited. The contract goes with the hash it was
-          // recorded for; the next send records its own. Its failed-search timing also starts
+          // recorded for. A CRE retry keeps that Receiver until the worker verifies any cutover.
+          // Its failed-search timing also starts
           // fresh, including historical terminal rows that retained an old schedule. A pending
           // request to move to another chain is withdrawn: the row is resubmitted where it is.
           // The old chain's worker carries out a move with this same reset, onto the requested
@@ -958,9 +968,13 @@ export async function registerRegistryRoutes(
           await tx`
             UPDATE chain.transactions
             SET state = 'created', attempts = 0,
-                tx_hash = NULL, contract_address = NULL, block_number = NULL, block_hash = NULL,
+                tx_hash = NULL,
+                contract_address = CASE WHEN ${config.anchorChainId !== config.chainId} THEN contract_address ELSE NULL END,
+                block_number = NULL, block_hash = NULL,
                 confirmations = 0, confirmed_at = NULL, submitted_at = NULL,
                 chain_search_failed_since = NULL, retry_after = NULL,
+                cre_lookup_hash = NULL, cre_lookup_until = NULL, cre_next_attempt_at = NULL,
+                cre_retry_requested = ${config.anchorChainId !== config.chainId} AND contract_address IS NOT NULL,
                 move_to_chain_id = NULL, move_requested_at = NULL,
                 move_checked_at = NULL, move_wait_reason = NULL,
                 last_error = ${`resubmitted_from_${transaction.state}`},

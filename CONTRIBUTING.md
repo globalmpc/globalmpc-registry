@@ -17,7 +17,9 @@ issue with the reasoning first.
 In particular:
 
 - No path that alters a readiness result
-- No path that changes a finalized anchor root
+- No operational path that changes a finalized anchor root. Approved RegistryStatusReceiver proxy upgrades must
+  preserve finalized roots and pass storage-layout and invariant checks. See the
+  [upgrade design](docs/operations/contract-upgrade-design.md) for the pre-lock trust boundary.
 - No trading, custody, or order path — hiding one behind a permission counts too
 - Nothing blocked by an open decision (`OD-nn`) is opened with an arbitrary default
 - Changing canonical serialization or the Merkle format makes already-anchored roots

@@ -27,7 +27,7 @@ can be published. A public Explorer lets readers inspect published records and t
 ## Supported Networks
 
 - **BNB Smart Chain Mainnet (Chain ID: 56)** — intended production network; deployment pending.
-- **BSC Testnet (Chain ID: 97)** — CRE Receiver and status delivery.
+- **BSC Testnet (Chain ID: 97)** — RegistryStatusReceiver for CRE reports and batch commitments.
 - **opBNB Testnet (Chain ID: 5611)** — shared dev/test deployment.
 - **Local Anvil (Chain ID: 31337)** — development and automated testing.
 
@@ -35,22 +35,17 @@ can be published. A public Explorer lets readers inspect published records and t
 
 | Network | Contract | Address |
 |---|---|---|
-| BNB Smart Chain Mainnet | RegistryAnchorV1 | Not deployed |
-| BSC Testnet (97) | CRE Receiver proxy | [`0x40197afF5a3DB7542ceFF4198FC52DC730A6C39F`](https://testnet.bscscan.com/address/0x40197afF5a3DB7542ceFF4198FC52DC730A6C39F) |
-| BSC Testnet (97) | RegistryStatusReceiver implementation | [`0xd85249F6884cDB5884e1aF3CD52D02c3E34aC965`](https://testnet.bscscan.com/address/0xd85249F6884cDB5884e1aF3CD52D02c3E34aC965) |
-| opBNB Testnet (5611) | RegistryAnchorV1 | [`0x40197afF5a3DB7542ceFF4198FC52DC730A6C39F`](https://testnet.opbnbscan.com/address/0x40197afF5a3DB7542ceFF4198FC52DC730A6C39F) |
+| BNB Smart Chain Mainnet | RegistryStatusReceiver | Deployment pending |
+| BSC Testnet (97) | Active RegistryStatusReceiver proxy | [`0x196775748613982cad018053fD7c73cc421a6911`](https://testnet.bscscan.com/address/0x196775748613982cad018053fD7c73cc421a6911) |
+| BSC Testnet (97) | Active RegistryStatusReceiver implementation | [`0x545bba90cc112b9b7984dc296c4d7a2915e75985`](https://testnet.bscscan.com/address/0x545bba90cc112b9b7984dc296c4d7a2915e75985) |
 
-The same deployer used nonce `1` on both chains, producing the same address.
-These are separate contracts; identify each by its chain ID and address.
+Configure BSC testnet clients with the Receiver proxy address. Historical proofs retain the
+chain ID and contract address that committed them.
 
-Source verification on Sourcify: [anchor](https://repo.sourcify.dev/5611/0x40197afF5a3DB7542ceFF4198FC52DC730A6C39F),
-[receiver implementation](https://repo.sourcify.dev/97/0xd85249F6884cDB5884e1aF3CD52D02c3E34aC965)
-and [receiver proxy](https://repo.sourcify.dev/97/0x40197afF5a3DB7542ceFF4198FC52DC730A6C39F).
+For the current BSC Receiver deployment and upgrade transaction, see the
+[contract deployment record](contracts/README.md#current-bsc-testnet-receiver)
 
-The opBNB testnet deployment, its roles and transaction are recorded in
-[`docs/operations/testnet-contract.md`](docs/operations/testnet-contract.md#deployment-record).
-Local contract addresses are created during development and CI runs. They are not BSC
-addresses. The mainnet address and BscScan verification link will be added after deployment.
+Local development and CI create their own contract addresses. Mainnet deployment is pending.
 
 ## BNB Chain Configuration
 
@@ -102,8 +97,8 @@ evaluator. Existing demo data and signed/public history are preserved; see
 
 ## CRE Receiver
 
-CRE reports are delivered to a separate upgradeable Receiver proxy. Deployment,
-workflow binding and upgrades: [`contracts/README.md`](contracts/README.md).
+CRE reports are delivered to the upgradeable RegistryStatusReceiver proxy, which can also store batch commitments. Deployment,
+workflow binding and upgrades are documented in the [contract README](contracts/README.md)
 
 Set `CRE_CHAIN_ID=97` and `CRE_CHAIN_RPC_URL` on the API for BSC Testnet delivery.
 These settings do not change the existing anchor's `CHAIN_ID` or RPC.
@@ -130,7 +125,7 @@ verify the underlying mining asset or confer ownership or regulatory approval.
 
 ## Run Locally
 
-Requires Node.js 26.12.1+ (the 26 line the images and CI run); pnpm 10.33.0, Foundry 1.8.5 and Docker Compose. Docker images (Alpine) and CI use Node.js 26.13.1, which includes the October 2026 eMudhra CA security fix (26.12.1).
+Requires Node.js 26.12.1+ (the 26 line the images and CI run); pnpm 10.33.0, Foundry 1.8.5 and Docker Compose. Docker images (Alpine) and CI use Node.js 26.14.0, which includes the October 2026 eMudhra CA security fix (26.12.1).
 
 ```bash
 pnpm install --frozen-lockfile
@@ -140,7 +135,9 @@ docker compose -f docker/docker-compose.yml up --build
 
 Open **http://localhost:3000**. Compose starts the web app, API, background workers,
 PostgreSQL, object storage, file scanner and local Anvil chain. The initial stack has no
-published project records or deployed anchor contract.
+published project records or deployed anchor contract. To enable local anchoring, deploy with
+`contracts/script/DeployRegistryAnchor.s.sol` and set `ANCHOR_CONTRACT_ADDRESS` to the printed Receiver proxy
+address, then run `docker compose -f docker/docker-compose.yml up -d anchor-worker`.
 
 Upgrading a stack created before the switch to the Chainguard MinIO image: that image runs as
 uid 65532, so an existing root-owned `miniodata` volume makes MinIO fail with "file access
@@ -159,7 +156,7 @@ restore and release rollback procedures.
 ## Next Steps
 
 - Complete staging validation and production configuration.
-- Deploy and verify RegistryAnchorV1 on BNB Smart Chain mainnet.
+- Validate the united RegistryStatusReceiver and canonical batch submission flow before BNB Smart Chain mainnet deployment.
 - Record the deployed address and verification link above.
 
 Asset token issuance, trading and custody are outside this registry's current functionality.

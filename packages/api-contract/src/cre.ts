@@ -34,3 +34,17 @@ export const creDelivery = z.object({
   report: creReport.nullable(),
   fresh: z.boolean().nullable(),
 });
+
+
+export const creBatchCommitment = z.object({
+  batchId: hex32,
+  root: hex32,
+  manifestHash: hex32,
+  recordCount: z.number().int().min(1).max(0xffffffff),
+  schemaVersion: z.number().int().min(1).max(0xffffffff),
+}).strict();
+
+export const creBatchLookupParams = z.object({
+  batchHash: hex32,
+  receiver: walletAddress,
+}).strict();

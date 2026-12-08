@@ -1,20 +1,55 @@
 import { describe, expect } from "vitest";
 import { test, EvmMock, HttpActionsMock, REPORT_METADATA_HEADER_LENGTH } from "@chainlink/cre-sdk/test";
-import type { CronPayload } from "@chainlink/cre-sdk";
-import { bytesToHex, decodeAbiParameters } from "viem";
+import type { CronPayload, HTTPPayload } from "@chainlink/cre-sdk";
+import { bytesToHex, decodeAbiParameters, getAddress } from "viem";
 import {
-  BSC_TESTNET_SELECTOR, OPBNB_TESTNET_SELECTOR, chainSelector, validateConfig, ERRORS, MAX_REPORT_BYTES, executionKey, parseConfig, reportAbi, validateReport, type Config,
+  BSC_TESTNET_SELECTOR, OPBNB_TESTNET_SELECTOR, chainSelector, validateConfig, ERRORS, MAX_REPORT_BYTES, executionKey, parseConfig, receiverReportAbi, validateReport, type Config,
 } from "../src/protocol.js";
-import { initWorkflow, onCron } from "../src/workflow.js";
+import { initWorkflow, onAnchor, onCron } from "../src/workflow.js";
 import {
   base64, cronPayload, encode, errorOf, evmMock, fixture, respondWith, successfulDelivery, testRuntime,
   type Delivery,
 } from "./fixtures.js";
 
 const decodeReport = (rawReport: Uint8Array) =>
-  decodeAbiParameters(reportAbi, bytesToHex(rawReport.slice(REPORT_METADATA_HEADER_LENGTH)));
+  decodeAbiParameters(receiverReportAbi, bytesToHex(rawReport.slice(REPORT_METADATA_HEADER_LENGTH)));
 
 describe("SDKWorkflow", () => {
+  test("delivers an HTTP-only batch using the normalized lookup receiver", () => {
+    const { config } = fixture();
+    const batchLookupUrl = "https://registry.example/api/v1/public/cre-batches";
+    const anchorConfig = { ...config, receiver: getAddress(config.receiver), schedule: "", anchorTriggerSigner: config.receiver, workflowEpoch: "2", batchLookupUrl };
+    expect(initWorkflow(anchorConfig)).toHaveLength(1);
+    const batch = {
+      chainId: config.chainId, receiver: config.receiver, workflowEpoch: "2", batchId: `0x${"31".repeat(32)}`,
+      lookupToken: "x".repeat(43),
+    };
+    const canonical = {
+      batchId: batch.batchId, root: `0x${"32".repeat(32)}`,
+      manifestHash: `0x${"33".repeat(32)}`, recordCount: 2, schemaVersion: 1,
+    };
+    HttpActionsMock.testInstance().sendRequest = request => {
+      expect(request.url).toBe(`${batchLookupUrl}/${batch.batchId}/${config.receiver}`);
+      expect(request.method).toBe("GET");
+      expect(request.multiHeaders["Authorization"]?.values).toEqual([`Bearer ${batch.lookupToken}`]);
+      return { statusCode: 200, body: base64(JSON.stringify(canonical)) };
+    };
+    let writes = 0;
+    evmMock().writeReport = request => {
+      const payload = request.report!.rawReport.slice(REPORT_METADATA_HEADER_LENGTH);
+      expect(payload).toHaveLength(352);
+      expect(bytesToHex(payload.slice(192, 224))).toBe(batch.batchId);
+      writes++;
+      return successfulDelivery();
+    };
+    const runtime = testRuntime(anchorConfig);
+    const input = (data: unknown) => ({ input: encode(data) }) as HTTPPayload;
+    expect(() => onAnchor(runtime, input({ ...batch, workflowEpoch: "1" }))).toThrow(ERRORS.identity);
+    expect(() => onAnchor(runtime, input({ ...batch, root: canonical.root }))).toThrow(ERRORS.reportInvalid);
+    expect(onAnchor(runtime, input(batch))).toBe(`0x${"03".repeat(32)}`);
+    expect(writes).toBe(1);
+  });
+
   test("routes BSC Testnet reports to97 without accepting another chain name or report domain", () => {
     const { config, report } = fixture();
     config.chainId = "97"; config.chainName = "binance_smart_chain-testnet"; report.chainId = "97";
@@ -49,6 +84,19 @@ describe("SDKWorkflow", () => {
     expect(() => validateReport(JSON.stringify({ ...report, chainId: "31337" }), config)).toThrow(ERRORS.identity);
   });
 
+  test("signs the configured receiver epoch and derives a separate retry key after rotation", () => {
+    const { config, report } = fixture();
+    const rotated = { ...config, workflowEpoch: "3" };
+    expect(executionKey(rotated, 1700000000n, 0)).not.toBe(executionKey(config, 1700000000n, 0));
+    expect(() => validateConfig({ ...config, workflowEpoch: "0" })).toThrow(ERRORS.configInvalid);
+    respondWith(report);
+    evmMock().writeReport = request => {
+      expect(decodeReport(request.report!.rawReport)[9]).toBe(3n);
+      return successfulDelivery();
+    };
+    expect(onCron(testRuntime(rotated), cronPayload())).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
   test("relays one validated report through the real handler", () => {
     const { config, report } = fixture();
     const runtime = testRuntime(config);
@@ -76,7 +124,7 @@ describe("SDKWorkflow", () => {
       const decoded = decodeReport(request.report!.rawReport);
       // viem decodes addresses in EIP-55 checksum case.
       expect([decoded[0], decoded[1].toLowerCase(), ...decoded.slice(2)]).toEqual([31337n, config.receiver, report.recordId, 1n, report.contentHash, 1700000000n,
-        1700000300n, 9007199254740993n, 2]);
+        1700000300n, 9007199254740993n, 2, 1n]);
       expect(request.gasConfig?.gasLimit).toBe(500000n);
       return successfulDelivery();
     };
@@ -141,6 +189,22 @@ describe("MalformedReports", () => {
 });
 
 describe("ConfigurationBoundaries", () => {
+  test("rejects malformed and zero HTTP signer addresses", () => {
+    const { config } = fixture();
+    for (const anchorTriggerSigner of ["not-an-address", `0x${"0".repeat(40)}`]) {
+      expect(() => validateConfig({ ...config, anchorTriggerSigner })).toThrow(ERRORS.configInvalid);
+    }
+  });
+
+  test("requires a trigger and lets HTTP-only configs omit project observation settings", () => {
+    const { config } = fixture();
+    const { reportUrl, publicKey, workflowEpoch, ...batchConfig } = config;
+    expect(() => validateConfig({ ...config, schedule: "" })).toThrow(ERRORS.configInvalid);
+    expect(validateConfig({ ...batchConfig, schedule: "", anchorTriggerSigner: config.receiver, batchLookupUrl: "https://registry.example/api/v1/public/cre-batches" }))
+      .toMatchObject({ workflowEpoch: "1", schedule: "" });
+    expect(() => validateConfig(batchConfig)).toThrow(ERRORS.configInvalid);
+  });
+
   const cases: Record<string, unknown>[] = [
     { reportUrl: "http://registry.example/api/v1/projects/00000000-0000-4000-8000-000000000001/cre-reports" },
     { reportUrl: "https://user:password@registry.example/api/v1/projects/00000000-0000-4000-8000-000000000001/cre-reports" },

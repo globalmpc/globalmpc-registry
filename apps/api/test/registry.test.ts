@@ -1216,6 +1216,34 @@ describeDb("Registry publication and public lookup", () => {
       });
     }
 
+    it("preserves the CRE Receiver when an operator resubmits a batch", async () => {
+      const batchId = await makeBatch();
+      const previousReceiver = `0x${"a1".repeat(20)}`;
+      await fx.sql`
+        UPDATE chain.transactions SET state = 'reconciliation_required', chain_id = 97,
+          attempts = 1, contract_address = ${previousReceiver}, last_error = 'cre_receiver_changed'
+        WHERE batch_id = ${batchId}
+      `;
+      const creApp = await buildServer(loadConfig(testEnv({ ANCHOR_SUBMISSION_CHAIN_ID: "97" })), fx.appSql);
+      try {
+        const response = await creApp.inject({
+          method: "POST", url: `/api/v1/anchor-batches/${batchId}/resubmit`,
+          headers: { authorization: `Bearer ${tokens.operatorA}`, "idempotency-key": idempotencyKey() },
+          payload: {},
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        const [row] = await fx.sql`
+          SELECT state, contract_address, attempts, last_error, cre_retry_requested FROM chain.transactions WHERE batch_id = ${batchId}
+        `;
+        expect(row).toMatchObject({
+          state: "created", contract_address: previousReceiver, attempts: 0,
+          last_error: "resubmitted_from_reconciliation_required", cre_retry_requested: true,
+        });
+      } finally {
+        await creApp.close();
+      }
+    });
+
     it("does not resubmit an in-progress batch", async () => {
       const batchId = await makeBatch();
 

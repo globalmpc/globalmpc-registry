@@ -1,6 +1,6 @@
 import { openHeaderMenu } from "./header-menu";
 import { expect, test } from "@playwright/test";
-import { openEmailSignIn, connectAs, prepareSignIn } from "./connect-as";
+import { openEmailSignIn, connectAs, prepareSignIn, signInAfresh } from "./connect-as";
 import { demoEmail } from "./demo-people";
 import { mailedCode } from "./mailbox";
 
@@ -141,8 +141,8 @@ test.describe("owner organization", () => {
 
 test.describe("permission denial", () => {
   test("an account without a role lands on access pending, not on a refusal", async ({ page }) => {
-    await connectAs(page, "Reader A");
-    // Navigation to the workspace happens only after the emailed code and the passkey.
+    // Exercise post-sign-in routing even when an earlier spec cached this account.
+    await signInAfresh(page, "Reader A");
     await expect(page).toHaveURL(/\/w\/access-pending$/);
     const pending = page.getByTestId("access-pending");
     await expect(pending.getByRole("heading", { name: "Access pending" })).toBeVisible();
