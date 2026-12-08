@@ -109,8 +109,8 @@ describe("switchChain — wallet without the chain", () => {
     expect(wallet.chain()).toBe(31337);
   });
 
-  it("offers the opBNB testnet with its own network details", async () => {
-    // The dev deployment runs on 5611. Without an entry the wallet gets no add prompt, and a user
+  it("offers the BSC testnet with its own network details", async () => {
+    // The dev deployment runs on 97. Without an entry the wallet gets no add prompt, and a user
     // whose wallet lacks the testnet is stuck at "switch failed".
     const wallet = fakeWallet({ start: 56 });
     const added: unknown[] = [];
@@ -122,16 +122,16 @@ describe("switchChain — wallet without the chain", () => {
       },
     });
 
-    await switchChain(5611);
+    await switchChain(97);
 
-    expect(wallet.chain()).toBe(5611);
+    expect(wallet.chain()).toBe(97);
     expect(added).toEqual([
       {
-        chainId: "0x15eb",
-        chainName: "opBNB Testnet",
+        chainId: "0x61",
+        chainName: "BSC Testnet",
         nativeCurrency: { name: "tBNB", symbol: "tBNB", decimals: 18 },
-        rpcUrls: ["https://opbnb-testnet-rpc.bnbchain.org"],
-        blockExplorerUrls: ["https://testnet.opbnbscan.com"],
+        rpcUrls: ["https://bsc-testnet-dataseed.bnbchain.org"],
+        blockExplorerUrls: ["https://testnet.bscscan.com"],
       },
     ]);
   });

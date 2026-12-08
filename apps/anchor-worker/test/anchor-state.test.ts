@@ -249,13 +249,8 @@ describe("submission safety check (O1)", () => {
     expect(result.allow).toBe(false);
   });
 
-  it("submits via EOA on the opBNB testnet only when it is listed", () => {
-    expect(checkSubmitAllowed({ ...base, chainId: 5611, eoaAllowedChainIds: [31337, 5611] })).toEqual({
-      allow: true,
-      via: "eoa",
-    });
-    // The default list is the local chain alone; the testnet then takes the Safe path or nothing.
-    expect(checkSubmitAllowed({ ...base, chainId: 5611 }).allow).toBe(false);
+  it("refuses direct EOA submission on a retired chain", () => {
+    expect(checkSubmitAllowed({ ...base, chainId: 5611, eoaAllowedChainIds: [5611] }).allow).toBe(false);
   });
 
   it("never submits via EOA on mainnet, even when a list reaching the guard names it", () => {
@@ -357,24 +352,24 @@ describe("submission safety check (O1)", () => {
   it("requires two gas and L1 reservations at the inclusive retry minimum", () => {
     const l1FeeBoundWei = 70n;
     const minimum = 2n * (base.gasLimit * base.feeCapWei + l1FeeBoundWei);
-    const opbnb = { ...base, chainId: 5611, eoaAllowedChainIds: [5611], l1FeeBoundWei };
-    expect(checkSubmitAllowed({ ...opbnb, dailySpendCapWei: minimum - 1n })).toEqual({
+    const reservation = { ...base, l1FeeBoundWei };
+    expect(checkSubmitAllowed({ ...reservation, dailySpendCapWei: minimum - 1n })).toEqual({
       allow: false,
       reason: "DAILY_SPEND_CAP_TOO_LOW_FOR_RETRY",
     });
-    expect(checkSubmitAllowed({ ...opbnb, dailySpendCapWei: minimum })).toEqual({
+    expect(checkSubmitAllowed({ ...reservation, dailySpendCapWei: minimum })).toEqual({
       allow: true,
       via: "eoa",
     });
-    expect(checkSubmitAllowed({ ...opbnb, dailySpendCapWei: minimum - 1n, attempts: base.maxAttempts })).toEqual({
+    expect(checkSubmitAllowed({ ...reservation, dailySpendCapWei: minimum - 1n, attempts: base.maxAttempts })).toEqual({
       allow: false,
       reason: "MAX_ATTEMPTS_REACHED",
     });
-    expect(checkSubmitAllowed({ ...opbnb, dailySpendCapWei: minimum - 1n, maxFeePerGas: base.feeCapWei + 1n })).toEqual({
+    expect(checkSubmitAllowed({ ...reservation, dailySpendCapWei: minimum - 1n, maxFeePerGas: base.feeCapWei + 1n })).toEqual({
       allow: false,
       reason: "FEE_ABOVE_CAP",
     });
-    expect(checkSubmitAllowed({ ...opbnb, dailySpendCapWei: minimum - 1n, safeAddress: "0xsafe", eoaAllowedChainIds: [] })).toEqual({
+    expect(checkSubmitAllowed({ ...reservation, dailySpendCapWei: minimum - 1n, safeAddress: "0xsafe", eoaAllowedChainIds: [] })).toEqual({
       allow: true,
       via: "safe_proposal",
     });

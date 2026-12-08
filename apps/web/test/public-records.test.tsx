@@ -305,7 +305,7 @@ it("searches by hash, links each registry correctly and blocks wallet-address lo
   ).toBe(false);
 });
 it("links each hash match to the explorer of the chain it was stored on", async () => {
-  // The deployment now runs on 5611; an anchor sent on BSC mainnet and one sent before the move
+  // The deployment now runs on 97; an anchor sent on BSC mainnet and one sent before the move
   // on the local chain keep their own chains. A match without a chain falls back to the top level.
   const tx = (n: string) => `0x${n.repeat(64)}`;
   window.history.replaceState({}, "", `/explorer/search?q=${tx("a")}`);
@@ -313,7 +313,7 @@ it("links each hash match to the explorer of the chain it was stored on", async 
     [`GET /api/v1/public/search?q=${tx("a")}`]: {
       query: tx("a"),
       kind: "hash",
-      chainId: 5611,
+      chainId: 97,
       matches: [
         { chainId: 56, hash: tx("b") },
         { chainId: 31337, hash: tx("c") },
@@ -335,7 +335,7 @@ it("links each hash match to the explorer of the chain it was stored on", async 
   await screen.findByTestId("search-results");
   const hrefs = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
   expect(hrefs).toContain(`https://bscscan.com/tx/${tx("b")}`);
-  expect(hrefs).toContain(`https://testnet.opbnbscan.com/tx/${tx("d")}`);
+  expect(hrefs).toContain(`https://testnet.bscscan.com/tx/${tx("d")}`);
   // The local chain has no explorer — not a link to opBNBScan, where the hash does not exist.
   expect(hrefs.some((href) => href?.includes(tx("c")))).toBe(false);
 });
@@ -469,12 +469,12 @@ it("shows the stored anchor contract of each hash match, linked on its chain's e
     [`GET /api/v1/public/search?q=${tx("e")}`]: {
       query: tx("e"),
       kind: "hash",
-      chainId: 5611,
+      chainId: 97,
       matches: [
-        { chainId: 5611, hash: tx("e"), contractAddress: v1 },
+        { chainId: 97, hash: tx("e"), contractAddress: v1 },
         { chainId: 56, hash: tx("f"), contractAddress: v2 },
         { chainId: 31337, hash: tx("1"), contractAddress: v1 },
-        { chainId: 5611, hash: tx("2"), contractAddress: null },
+        { chainId: 97, hash: tx("2"), contractAddress: null },
         { chainId: null, hash: null, contractAddress: null },
       ].map(({ chainId, hash, contractAddress }, i) => ({
         entryVersionId: `c${i}`,
@@ -493,7 +493,7 @@ it("shows the stored anchor contract of each hash match, linked on its chain's e
   render(<Search />);
   await screen.findByTestId("search-results");
   const hrefs = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
-  expect(hrefs).toContain(`https://testnet.opbnbscan.com/address/${v1}`);
+  expect(hrefs).toContain(`https://testnet.bscscan.com/address/${v1}`);
   expect(hrefs).toContain(`https://bscscan.com/address/${v2}`);
   const cells = screen.getAllByTestId("search-contract").map((cell) => cell.textContent);
   // Unsent match: no contract line at all.
@@ -513,7 +513,7 @@ it("shows the stored anchor contract in the integrity proof", async () => {
     batchId: "batch1",
     leafHash: "leaf",
     proof: [],
-    chainId: 5611,
+    chainId: 97,
     contractAddress: contract,
     transactionHash: `0x${"ab".repeat(32)}`,
     proves: [],
@@ -522,10 +522,10 @@ it("shows the stored anchor contract in the integrity proof", async () => {
   mockHttp({ "GET /api/v1/public/proofs/v1": proof });
   render(<PublicRecord entry={entry} />);
   const txLink = await screen.findByRole("link", {name:"View transaction ↗"});
-  expect(txLink.getAttribute("href")).toBe(`https://testnet.opbnbscan.com/tx/${proof.transactionHash}`);
-  expect(screen.getByText("Confirmed on opBNB Testnet")).toBeTruthy();
+  expect(txLink.getAttribute("href")).toBe(`https://testnet.bscscan.com/tx/${proof.transactionHash}`);
+  expect(screen.getByText("Confirmed on BSC Testnet")).toBeTruthy();
   const cell = await screen.findByTestId("proof-contract");
-  expect(cell.querySelector("a")?.getAttribute("href")).toBe(`https://testnet.opbnbscan.com/address/${contract}`);
+  expect(cell.querySelector("a")?.getAttribute("href")).toBe(`https://testnet.bscscan.com/address/${contract}`);
   expect(cell.textContent).toBe(contract);
 });
 

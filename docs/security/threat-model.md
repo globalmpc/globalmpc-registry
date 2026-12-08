@@ -80,8 +80,7 @@ log leakage.
 **Blocked now**
 
 - The spend cap `ANCHOR_DAILY_SPEND_CAP_WEI` (no default; startup refuses it unset) gates worker
-  sends against actual receipts and open reservations. Gas has a signed ceiling; on opBNB the
-  L1 data-fee reservation is twice a live quote and is not an enforceable fee ceiling.
+  sends against actual receipts and open reservations. Gas has a signed ceiling.
 - The gas cap `ANCHOR_FEE_CAP_GWEI`. Blocks submissions at abnormal prices.
 - The retry cap `ANCHOR_MAX_ATTEMPTS`.
 - Real credentials are supplied at runtime and must not be committed. The local Compose stack
@@ -91,9 +90,9 @@ log leakage.
 - The Receiver pauser stops CRE status and batch writes. Existing commitments remain readable.
   The upgrade authority can nominate a replacement pauser and resume writes. Historical Anchor V1
   deployments retain their original pause and batch correction controls.
-- An EOA may hold the submitter role only on 31337 and opBNB testnet (5611). Elsewhere the deploy
+- An EOA may hold the submitter role only on 31337. Elsewhere the deploy
   script requires a contract (the Safe), and the worker submits directly only on chains in
-  `ANCHOR_EOA_CHAIN_IDS` (31337 by default, 5611 by opt-in, nothing else accepted); on other
+  `ANCHOR_EOA_CHAIN_IDS` (31337 only); on other
   chains it proposes to the Safe.
 - Shared-chain key checks reject the known committed signing fixtures from configuration and
   test sources as well as the standard anvil accounts. The fixture audit recognizes supported
@@ -108,8 +107,7 @@ log leakage.
   guarantees. Historical V1 deployments retain their own correction controls.
 - The funding cap **cannot be enforced by code.** Holding only one day's worth in the wallet is a
   finance and operations procedure (`docs/operations/deployment.md`, "Loss cap for the anchor wallet").
-- On opBNB, the L1 fee can rise beyond its reservation before inclusion, so actual daily spend
-  can exceed `ANCHOR_DAILY_SPEND_CAP_WEI`. Keep the funded wallet within the intended loss budget,
+- Keep the funded wallet within the intended loss budget,
   disable automatic refills and reconcile receipts and open sends before replenishing. A stolen
   key can spend the funded balance directly, bypassing every worker admission check.
 - The key rotation procedure exists only as a document; there is no drill record.
@@ -268,7 +266,7 @@ not running.
 - `chain.reorg_events` and the reconciliation worker.
 - `ANCHOR_CONFIRMATIONS` uses **the same value on staging as in production** — otherwise reorg
   handling is not verified.
-- Depth is a block count, not time (12 blocks are 3 s on opBNB), so on shared chains a receipt's
+- Depth is a block count, not time, so on shared chains a receipt's
   block must also be at or below the node's `safe` head (`ANCHOR_FINALITY_TAG`) before `confirmed`.
 
 ### T9 · Supply chain (Tampering)

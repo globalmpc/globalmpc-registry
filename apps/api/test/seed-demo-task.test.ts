@@ -9,7 +9,7 @@ const program = fileURLToPath(new URL("../../../docker/seed-demo-task.sh", impor
 
 describe("development seed container program", () => {
   it("rejects production before starting node", () => {
-    const response = spawnSync("sh", [program], { encoding: "utf8", env: { PATH: process.env["PATH"], DEPLOY_ENVIRONMENT: "production", CHAIN_ID: "5611" } });
+    const response = spawnSync("sh", [program], { encoding: "utf8", env: { PATH: process.env["PATH"], DEPLOY_ENVIRONMENT: "production", CHAIN_ID: "97" } });
     expect(response.status).toBe(1);
     expect(response.stderr).toContain("requires develop");
   });
@@ -25,7 +25,7 @@ describe("development seed container program", () => {
       const password = "local-test-#%@:/password";
       const response = spawnSync("sh", [program], { encoding: "utf8", env: {
         PATH: `${join(root, "bin")}:${process.env["PATH"]}`, REAL_NODE: process.execPath, OBSERVED: output,
-        DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "5611", DEMO_TASK_ROOT: root,
+        DEPLOY_ENVIRONMENT: "develop", CHAIN_ID: "97", DEMO_TASK_ROOT: root,
         DB_USER: "owner", DB_PASSWORD: password, DB_HOST: "db.example.test", DB_PORT: "5432", DB_NAME: "registry", DB_SSLMODE: "require",
         OBJECT_BUCKET: "evidence", OBJECT_REGION: "ap-northeast-2",
         SCAN_SERVICE_TOKEN: "do-not-inherit", BOOTSTRAP_EMAIL: "do-not-inherit@example.test",

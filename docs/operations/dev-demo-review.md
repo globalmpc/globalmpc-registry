@@ -5,7 +5,7 @@ Companion workflow: manager `projects/mpc/globalmpc-registry-private/deploy.yaml
 
 ## Expected behavior and review
 
-- Development/5611 is required by both CI launcher and container/CLI before any DB or storage
+- Development/97 is required by both CI launcher and container/CLI before any DB or storage
   access. Production receives neither seed environment nor object write permissions.
 - Seed identities include the tenant namespace, version and scenario. A session advisory lock
   serializes deployments while transactions remain short enough for the scan worker to see the

@@ -105,12 +105,12 @@ describe("independent public proof verification", () => {
   });
   it("names the stored anchor contract to read the root from, or says none was recorded", async () => {
     const contract = `0x${"a1".repeat(20)}`;
-    const sent = { ...proof, chainId: 5611, transactionHash: `0x${"ab".repeat(32)}` };
+    const sent = { ...proof, chainId: 97, transactionHash: `0x${"ab".repeat(32)}` };
     mockHttp({ [recordRoute]: { entryVersionId: "version" }, [route]: { ...sent, contractAddress: contract } });
     const view = render(<Verifier />);
     check();
     const cell = await screen.findByTestId("verify-contract");
-    expect(cell.querySelector("a")?.getAttribute("href")).toBe(`https://testnet.opbnbscan.com/address/${contract}`);
+    expect(cell.querySelector("a")?.getAttribute("href")).toBe(`https://testnet.bscscan.com/address/${contract}`);
     view.unmount();
 
     mockHttp({ [recordRoute]: { entryVersionId: "version" }, [route]: { ...sent, contractAddress: null } });

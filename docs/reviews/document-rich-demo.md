@@ -6,7 +6,7 @@ stage; review coverage differs between stage 1, 3 and 5 projects.
 
 | Identity / authority | State and input scope | Decision |
 | --- | --- | --- |
-| Deployment owner and configured tenant | Develop / chain 5611 | Existing owner guard and withTenant apply |
+| Deployment owner and configured tenant | Develop | Existing owner guard and withTenant apply |
 | Original and completed fixtures | Frozen published versions | Preserve records, signatures and user edits |
 | New DOCUMENTS projects | Seed-owned stable IDs and audit markers | Add 20 scanned uploads and catalog-bound claims per project |
 | Unreviewed document | Uploaded and promoted without attestation | Normal evaluator reports unmet review requirements |

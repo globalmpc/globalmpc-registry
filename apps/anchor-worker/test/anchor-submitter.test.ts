@@ -267,7 +267,7 @@ describeDb("anchor submission and finality", () => {
 
   beforeAll(async () => {
     // Drain reports and chain moves intentionally range over every project/chain. Other API
-    // suites retain 5611 fixtures, so this suite owns a database rather than relying on order
+    // suites retain 97 fixtures, so this suite owns a database rather than relying on order
     // or deleting another suite's transactions. The configured CI PostgreSQL owner has CREATEDB.
     administrator = postgres(process.env["DATABASE_URL"]!, { onnotice: () => {}, prepare: false });
     await administrator`CREATE DATABASE ${administrator(databaseName)}`;
@@ -1318,12 +1318,12 @@ describeDb("anchor submission and finality", () => {
   });
 
   it("reports another chain's unsettled transactions, never this chain's", async () => {
-    await relocateFixture(5611);
+    await relocateFixture(97);
     try {
       expect(await otherChainsInFlight(sql, CHAIN_ID, 60_000)).toContainEqual(
-        expect.objectContaining({ chainId: 5611 }),
+        expect.objectContaining({ chainId: 97 }),
       );
-      expect((await otherChainsInFlight(sql, 5611, 60_000)).map((c) => c.chainId)).not.toContain(5611);
+      expect((await otherChainsInFlight(sql, 97, 60_000)).map((c) => c.chainId)).not.toContain(97);
     } finally {
       await relocateFixture(CHAIN_ID);
     }
@@ -1334,24 +1334,24 @@ describeDb("anchor submission and finality", () => {
     chain.observation = receipt(100, BLOCK_A);
     chain.head = 102;
     expect(await step()).toMatchObject({ to: "confirmed" });
-    await relocateFixture(5611);
+    await relocateFixture(97);
     try {
       // Inside the reorg watch: the old chain's worker must keep running.
       expect(await otherChainsInFlight(sql, CHAIN_ID, 60_000)).toContainEqual(
-        expect.objectContaining({ chainId: 5611 }),
+        expect.objectContaining({ chainId: 97 }),
       );
       // Past this worker's watch but not the conservative bound: the old chain's worker may have
       // watched longer, so it still counts.
       await sql`UPDATE chain.transactions SET confirmed_at = now() - interval '2 hours' WHERE id = ${transactionId}`;
       expect(await otherChainsInFlight(sql, CHAIN_ID, 60_000)).toContainEqual(
-        expect.objectContaining({ chainId: 5611, inFlight: 1 }),
+        expect.objectContaining({ chainId: 97, inFlight: 1 }),
       );
       // Past the bound, with no search to retry: settled.
       await sql`UPDATE chain.transactions SET confirmed_at = now() - interval '25 hours' WHERE id = ${transactionId}`;
-      expect((await otherChainsInFlight(sql, CHAIN_ID, 60_000)).map((c) => c.chainId)).not.toContain(5611);
+      expect((await otherChainsInFlight(sql, CHAIN_ID, 60_000)).map((c) => c.chainId)).not.toContain(97);
       // A watch longer than the bound is used as is.
       expect(await otherChainsInFlight(sql, CHAIN_ID, 48 * 60 * 60 * 1000)).toContainEqual(
-        expect.objectContaining({ chainId: 5611, inFlight: 1 }),
+        expect.objectContaining({ chainId: 97, inFlight: 1 }),
       );
     } finally {
       await relocateFixture(CHAIN_ID);
@@ -1363,9 +1363,9 @@ describeDb("anchor submission and finality", () => {
     chain.observation = receipt(100, BLOCK_A);
     chain.head = 102;
     expect(await step()).toMatchObject({ to: "confirmed" });
-    await relocateFixture(5611);
+    await relocateFixture(97);
     const counted = async () =>
-      (await otherChainsInFlight(sql, CHAIN_ID, 60_000)).find((c) => c.chainId === 5611)?.inFlight ?? 0;
+      (await otherChainsInFlight(sql, CHAIN_ID, 60_000)).find((c) => c.chainId === 97)?.inFlight ?? 0;
     try {
       // Confirmed past the 24 h floor, but that worker watches 48 h: still in flight.
       await sql`
@@ -1411,7 +1411,7 @@ describeDb("anchor submission and finality", () => {
     const claimed = async (watchMs = config.reorgWatchMs) =>
       (await stepOnce(sql, chain, { ...config, reorgWatchMs: watchMs }, log)).transactionId === transactionId;
     const counted = async (watchMs: number) =>
-      ((await otherChainsInFlight(sql, 5611, watchMs)).find((c) => c.chainId === CHAIN_ID)?.inFlight ?? 0) > 0;
+      ((await otherChainsInFlight(sql, 97, watchMs)).find((c) => c.chainId === CHAIN_ID)?.inFlight ?? 0) > 0;
 
     it("is rechecked until the later of its stored deadline and this worker's own watch", async () => {
       await confirm();
@@ -1596,7 +1596,7 @@ describeDb("anchor submission and finality", () => {
     });
 
     it("leaves another chain's rows to that chain's worker", async () => {
-      const id = await confirmedRow(5611, "20 minutes", "10 minutes");
+      const id = await confirmedRow(97, "20 minutes", "10 minutes");
       try {
         const before = await watchOf(id);
         expect(await extendAsWorker(CHAIN_ID, 24 * HOUR)).toBe(0);
@@ -1672,7 +1672,7 @@ describeDb("anchor submission and finality", () => {
   }, 30_000);
 
   describe("a requested chain move", () => {
-    const NEW_CHAIN = 5611;
+    const NEW_CHAIN = 97;
     const OLD_CONTRACT = `0x${"0d".repeat(20)}`;
     const moves = () => processChainMoves(sql, chain, config, log);
     /** The case's row, sent once to `contract` and left `state`, with a move requested. */
@@ -1748,7 +1748,8 @@ describeDb("anchor submission and finality", () => {
       expect(await step()).toMatchObject({ handled: false });
       const fresh = new FakeChain();
       expect(await stepOnce(sql, fresh, { ...config, chainId: NEW_CHAIN, eoaAllowedChainIds: [NEW_CHAIN] }, log))
-        .toMatchObject({ transactionId, to: "submitted" });
+        .toMatchObject({ transactionId, to: "created" });
+      expect(await rowOf()).toMatchObject({ last_error: `EOA_SUBMISSION_NOT_ALLOWED_ON_CHAIN_${NEW_CHAIN}` });
     });
 
     it.each([
@@ -2337,10 +2338,10 @@ describeDb("anchor submission and finality", () => {
 
     it("leaves another chain's requests to that chain's worker", async () => {
       await requested("failed");
-      await sql`UPDATE chain.transactions SET chain_id = 97, contract_address = NULL WHERE id = ${transactionId}`;
+      await sql`UPDATE chain.transactions SET chain_id = 5611, contract_address = NULL WHERE id = ${transactionId}`;
       try {
         expect(await moves()).toEqual([]);
-        expect(await rowOf()).toMatchObject({ chain_id: 97, move_to_chain_id: NEW_CHAIN });
+        expect(await rowOf()).toMatchObject({ chain_id: 5611, move_to_chain_id: NEW_CHAIN });
       } finally {
         await relocateFixture(CHAIN_ID);
       }
@@ -2421,7 +2422,7 @@ describeDb("anchor submission and finality", () => {
     });
 
     it.each([
-      ["a chain outside the supported list", 97],
+      ["a chain outside the supported list", 5611],
       ["a chain of another environment", 56],
     ])("refuses a request to %s without asking the chain, and leaves the row as it was", async (_case, toChainId) => {
       // The API refuses such a request; this one was written another way (an older release, by hand).
@@ -2506,14 +2507,14 @@ describeDb("anchor submission and finality", () => {
   it("reports another chain's open sends whatever their transaction's state", async () => {
     // A failed transaction is settled for proofs, but its send can still be mined: only a worker on
     // that chain settles the send and records the gas.
-    await sql`UPDATE chain.transactions SET chain_id = 5611, contract_address = NULL, state = 'failed' WHERE id = ${transactionId}`;
+    await sql`UPDATE chain.transactions SET chain_id = 97, contract_address = NULL, state = 'failed' WHERE id = ${transactionId}`;
     await sql`
       INSERT INTO chain.anchor_sends (chain_id, tx_hash, transaction_id)
-      VALUES (5611, ${TX_HASH}, ${transactionId})
+      VALUES (97, ${TX_HASH}, ${transactionId})
     `;
     try {
       expect(await otherChainsInFlight(sql, CHAIN_ID, 60_000)).toContainEqual({
-        chainId: 5611,
+        chainId: 97,
         inFlight: 0,
         openSends: 1,
       });
@@ -2521,9 +2522,9 @@ describeDb("anchor submission and finality", () => {
       // Settled: nothing left for that chain's worker.
       await sql`
         UPDATE chain.anchor_sends SET settled_at = now(), settled_reason = 'receipt'
-        WHERE chain_id = 5611 AND tx_hash = ${TX_HASH}
+        WHERE chain_id = 97 AND tx_hash = ${TX_HASH}
       `;
-      expect((await otherChainsInFlight(sql, CHAIN_ID, 60_000)).map((c) => c.chainId)).not.toContain(5611);
+      expect((await otherChainsInFlight(sql, CHAIN_ID, 60_000)).map((c) => c.chainId)).not.toContain(97);
     } finally {
       await sql`DELETE FROM chain.anchor_sends WHERE transaction_id = ${transactionId}`;
       await relocateFixture(CHAIN_ID);

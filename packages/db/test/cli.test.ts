@@ -53,8 +53,9 @@ it.each([["001.sql"], []])(
   },
 );
 it.each([
-  ["develop", "5611", "INSERT"],
-  ["production", "5611", "DELETE"],
+  ["develop", "97", "INSERT"],
+  ["develop", "5611", "DELETE"],
+  ["production", "97", "DELETE"],
   ["develop", "56", "DELETE"],
 ])("configures the Google wallet policy for %s on chain %s", async (stage, chain, statement) => {
   vi.stubEnv("DEPLOY_ENVIRONMENT", stage);

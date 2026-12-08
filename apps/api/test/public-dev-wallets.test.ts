@@ -16,7 +16,7 @@ const anvil0 = mnemonicToAccount(MNEMONIC, { addressIndex: 0 });
 /**
  * Public development wallets on a shared chain.
  *
- * Anyone can sign as an anvil/hardhat account or a key committed to this repository, so on 5611
+ * Anyone can sign as an anvil/hardhat account or a key committed to this repository, so on 97
  * such a key bound to a person would sign attestations and gate decisions for whoever tries it
  * first. Binding refuses one off the local chain. (Sign-in and bootstrap refused it too; both
  * are gone for wallets — no wallet signs anyone in and bootstrap binds none, WP7.)
@@ -27,7 +27,7 @@ describeDb("public development wallets off the local chain", () => {
 
   beforeAll(async () => {
     fx = await setupFixture();
-    testnet = await buildServer(loadConfig(testEnv({ CHAIN_ID: "5611" })), fx.appSql);
+    testnet = await buildServer(loadConfig(testEnv({ CHAIN_ID: "97" })), fx.appSql);
   });
 
   afterAll(async () => {
@@ -46,7 +46,7 @@ describeDb("public development wallets off the local chain", () => {
       });
     });
 
-    it("refuses a binding challenge for a public development address on 5611", async () => {
+    it("refuses a binding challenge for a public development address on 97", async () => {
       for (const address of [anvil0.address.toLowerCase(), ANVIL_DEV_ADDRESSES[3]!, ...COMMITTED_FIXTURE_ADDRESSES]) {
         const response = await requestBindingChallenge(testnet, account, address);
         expect(response.statusCode, address).toBe(422);
@@ -54,11 +54,11 @@ describeDb("public development wallets off the local chain", () => {
       }
     });
 
-    it("binds a freshly generated address on 5611", async () => {
+    it("binds a freshly generated address on 97", async () => {
       const fresh = newAccount();
       const response = await bindWalletByProof(testnet, account, fresh.account, "rotation", fx.stewardA.account);
       expect(response.statusCode, response.body).toBe(200);
-      expect(response.json()).toMatchObject({ walletAddress: fresh.address, chainId: 5611, boundVia: "proof" });
+      expect(response.json()).toMatchObject({ walletAddress: fresh.address, chainId: 97, boundVia: "proof" });
     });
   });
 });

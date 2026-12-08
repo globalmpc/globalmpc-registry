@@ -98,16 +98,16 @@ describe("anchor config — daily gas cap (O1)", () => {
 
 describe("chain the worker anchors on", () => {
   it("accepts the chains the API runs on", () => {
-    for (const value of ["56", "5611", "31337"]) {
+    for (const value of ["56", "97", "31337"]) {
       expect(loadAnchorConfig({ ...base, CHAIN_ID: value }).chainId, value).toBe(Number(value));
     }
   });
 
   it("refuses startup on any other chain, naming the allowed ones", () => {
     // 97 (BSC testnet) and 204 (opBNB mainnet) are near misses; roots there are never looked up.
-    for (const value of ["97", "204", "1", "0", "56.0", "0x38", "-56", "abc"]) {
+    for (const value of ["5611", "204", "1", "0", "56.0", "0x38", "-56", "abc"]) {
       expect(() => loadAnchorConfig({ ...base, CHAIN_ID: value }), value).toThrowError(
-        "CHAIN_ID must be one of 56 (BSC mainnet), 5611 (opBNB testnet), 31337 (local chain)",
+        "CHAIN_ID must be one of 56 (BSC mainnet), 97 (BSC testnet), 31337 (local chain)",
       );
     }
   });
@@ -127,7 +127,7 @@ describe("public development keys", () => {
   });
 
   it("are refused on any shared chain, without echoing the key", () => {
-    for (const chainId of ["5611", "56"]) {
+    for (const chainId of ["97", "56"]) {
       let message = "";
       try {
         loadAnchorConfig({ ...base, CHAIN_ID: chainId, ANCHOR_SIGNER_PRIVATE_KEY: anvil0 });
@@ -142,7 +142,7 @@ describe("public development keys", () => {
   it("refuses committed repeated-byte signing fixtures on shared chains", () => {
     for (const byte of ["11", "22"]) {
       const key = `0x${byte.repeat(32)}`;
-      for (const chainId of ["5611", "56"]) {
+      for (const chainId of ["97", "56"]) {
         expect(() => loadAnchorConfig({ ...base, CHAIN_ID: chainId, ANCHOR_SIGNER_PRIVATE_KEY: key }))
           .toThrowError(/public development key/);
       }
@@ -152,7 +152,7 @@ describe("public development keys", () => {
 
   it("do not block a freshly generated key on the testnet", () => {
     const fresh = generatePrivateKey();
-    expect(loadAnchorConfig({ ...base, CHAIN_ID: "5611", ANCHOR_SIGNER_PRIVATE_KEY: fresh }).chainId).toBe(5611);
+    expect(loadAnchorConfig({ ...base, CHAIN_ID: "97", ANCHOR_SIGNER_PRIVATE_KEY: fresh }).chainId).toBe(97);
   });
 
   it("refuse a key outside the curve's range without quoting it", () => {
@@ -165,13 +165,13 @@ describe("public development keys", () => {
 
 describe("RPC endpoint chain", () => {
   it("passes when the endpoint serves CHAIN_ID", () => {
-    expect(rpcChainMismatch(5611, 5611)).toBeNull();
+    expect(rpcChainMismatch(97, 97)).toBeNull();
   });
 
   it("names both chains on a mismatch", () => {
-    // An opBNB mainnet or BSC testnet URL behind CHAIN_ID=5611 is the likely slip.
-    expect(rpcChainMismatch(5611, 204)).toBe(
-      "CHAIN_RPC_URL serves chain 204, but CHAIN_ID is 5611; refusing to start",
+    // An opBNB mainnet or BSC testnet URL behind CHAIN_ID=97 is the likely slip.
+    expect(rpcChainMismatch(97, 204)).toBe(
+      "CHAIN_RPC_URL serves chain 204, but CHAIN_ID is 97; refusing to start",
     );
   });
 });
@@ -184,7 +184,7 @@ describe("chains where the worker may submit as an EOA", () => {
   it("refuses to start when mainnet or a chain outside the testnet set is listed", () => {
     // Solo EOA anchoring on mainnet bypasses the Safe multisig that holds the submitter role. A
     // setting must not be able to open it — the default alone is not a guard.
-    for (const value of ["56", "31337,56", "56,5611", "1", "97", "204"]) {
+    for (const value of ["56", "31337,56", "56,97", "1", "97", "204"]) {
       expect(
         () => loadAnchorConfig({ ...base, ANCHOR_EOA_CHAIN_IDS: value }),
         value,
@@ -199,21 +199,11 @@ describe("chains where the worker may submit as an EOA", () => {
     );
   });
 
-  it("accepts the opBNB testnet only when listed explicitly", () => {
-    const testnet = { ...base, CHAIN_ID: "5611" };
-    expect(loadAnchorConfig({ ...testnet, ANCHOR_EOA_CHAIN_IDS: "5611" }).eoaAllowedChainIds).toEqual([
-      5611,
-    ]);
-    expect(
-      loadAnchorConfig({ ...testnet, ANCHOR_EOA_CHAIN_IDS: "31337,5611" }).eoaAllowedChainIds,
-    ).toEqual([31337, 5611]);
-  });
-
-  it("does not sign alone on the opBNB testnet without the opt-in", () => {
-    // Running on 5611 is not consent to a solo signer: the default leaves it on the Safe path,
+  it("does not sign alone on the BSC testnet without the opt-in", () => {
+    // Running on 97 is not consent to a solo signer: the default leaves it on the Safe path,
     // or blocked when no Safe is configured.
     const guard = (env: AnchorEnv) => {
-      const config = loadAnchorConfig({ ...base, CHAIN_ID: "5611", ...env });
+      const config = loadAnchorConfig({ ...base, CHAIN_ID: "97", ...env });
       return checkSubmitAllowed({
         ...config,
         maxFeePerGas: 1n,
@@ -223,12 +213,12 @@ describe("chains where the worker may submit as an EOA", () => {
         l1FeeBoundWei: 0n,
       });
     };
-    expect(guard({})).toEqual({ allow: false, reason: "EOA_SUBMISSION_NOT_ALLOWED_ON_CHAIN_5611" });
+    expect(guard({})).toEqual({ allow: false, reason: "EOA_SUBMISSION_NOT_ALLOWED_ON_CHAIN_97" });
     expect(guard({ ANCHOR_SAFE_ADDRESS: `0x${"cd".repeat(20)}` })).toEqual({
       allow: true,
       via: "safe_proposal",
     });
-    expect(guard({ ANCHOR_EOA_CHAIN_IDS: "5611" })).toEqual({ allow: true, via: "eoa" });
+    expect(() => guard({ ANCHOR_EOA_CHAIN_IDS: "97" })).toThrow(/ANCHOR_EOA_CHAIN_IDS/);
   });
 
   it("accepts the local chain listed explicitly, or none at all", () => {
@@ -330,23 +320,23 @@ describe("finality tag", () => {
     loadAnchorConfig({ ...base, CHAIN_ID: chainId, ANCHOR_SIGNER_PRIVATE_KEY: generatePrivateKey(), ...env });
 
   it("defaults to the safe head on shared chains and to none on the local chain", () => {
-    expect(on("5611").finalityTag).toBe("safe");
+    expect(on("97").finalityTag).toBe("finalized");
     expect(on("56").finalityTag).toBe("safe");
     // anvil's safe head trails by 32 blocks; e2e would wait for it on every anchor.
     expect(on("31337").finalityTag).toBe("none");
-    expect(on("5611", { ANCHOR_FINALITY_TAG: "" }).finalityTag).toBe("safe");
+    expect(on("97", { ANCHOR_FINALITY_TAG: "" }).finalityTag).toBe("finalized");
   });
 
   it("takes each of the three names", () => {
     for (const tag of ["safe", "finalized", "none"] as const) {
-      expect(on("5611", { ANCHOR_FINALITY_TAG: tag }).finalityTag).toBe(tag);
+      expect(on("97", { ANCHOR_FINALITY_TAG: tag }).finalityTag).toBe(tag);
     }
   });
 
   it.each(["Safe", " safe", "latest", "finalised", "0", "false"])(
     "refuses %j instead of falling back to depth alone",
     (value) => {
-      expect(() => on("5611", { ANCHOR_FINALITY_TAG: value })).toThrow(
+      expect(() => on("97", { ANCHOR_FINALITY_TAG: value })).toThrow(
         "ANCHOR_FINALITY_TAG must be one of safe, finalized, none",
       );
     },
@@ -359,15 +349,15 @@ describe("log lookback", () => {
 
   it("defaults to a day of each chain's blocks", () => {
     // 5,000 blocks were 21 minutes on opBNB's 0.25 s blocks.
-    expect(on("5611").logLookbackBlocks).toBe(345_600);
+    expect(on("97").logLookbackBlocks).toBe(192_000);
     expect(on("56").logLookbackBlocks).toBe(192_000);
     expect(on("31337").logLookbackBlocks).toBe(86_400);
   });
 
   it("takes a positive integer and refuses anything else", () => {
-    expect(on("5611", { ANCHOR_LOG_LOOKBACK_BLOCKS: "1000" }).logLookbackBlocks).toBe(1000);
+    expect(on("97", { ANCHOR_LOG_LOOKBACK_BLOCKS: "1000" }).logLookbackBlocks).toBe(1000);
     for (const value of ["0", "-1", "1e5", "abc"]) {
-      expect(() => on("5611", { ANCHOR_LOG_LOOKBACK_BLOCKS: value })).toThrow(
+      expect(() => on("97", { ANCHOR_LOG_LOOKBACK_BLOCKS: value })).toThrow(
         "ANCHOR_LOG_LOOKBACK_BLOCKS must be a positive integer",
       );
     }
@@ -376,9 +366,9 @@ describe("log lookback", () => {
 
 describe("contract code at startup", () => {
   it("refuses an address without code and names no URL", () => {
-    expect(missingContractCode(5611, true)).toBeNull();
-    expect(missingContractCode(5611, false)).toBe(
-      "ANCHOR_CONTRACT_ADDRESS has no contract code on chain 5611; refusing to start",
+    expect(missingContractCode(97, true)).toBeNull();
+    expect(missingContractCode(97, false)).toBe(
+      "ANCHOR_CONTRACT_ADDRESS has no contract code on chain 97; refusing to start",
     );
   });
 });

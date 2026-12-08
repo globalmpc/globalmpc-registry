@@ -1303,12 +1303,12 @@ describeDb("Registry publication and public lookup", () => {
     // The fixture DB is shared across runs, and hashes are unique per chain.
     const randomHash = () => `0x${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`;
 
-    /** A batch whose transaction ended `state` on 5611 before this deployment moved to 31337. */
+    /** A batch whose transaction ended `state` on 97 before this deployment moved to 31337. */
     async function stuckOnOldChain(state = "failed", txHash: string | null = null) {
       const batchId = await makeBatch();
       await fx.sql`
         UPDATE chain.transactions
-        SET state = ${state}, attempts = 2, tx_hash = ${txHash}, chain_id = 5611,
+        SET state = ${state}, attempts = 2, tx_hash = ${txHash}, chain_id = 97,
             contract_address = ${txHash ? `0x${"5b".repeat(20)}` : null}, last_error = 'submit_failed'
         WHERE batch_id = ${batchId}
       `;
@@ -1365,11 +1365,11 @@ describeDb("Registry publication and public lookup", () => {
         expect(response.json().moveRequest.requestedAt).toBe(
           (after["move_requested_at"] as Date).toISOString(),
         );
-        // The row stays on 5611, so only that chain's worker claims it.
-        expect(after).toMatchObject({ chain_id: 5611, state, tx_hash: txHash });
+        // The row stays on 97, so only that chain's worker claims it.
+        expect(after).toMatchObject({ chain_id: 97, state, tx_hash: txHash });
 
         expect(await resubmitAudits(batchId)).toEqual([
-          { reason: "chain_move_requested", detail: { fromChainId: 5611, toChainId: 31337, state } },
+          { reason: "chain_move_requested", detail: { fromChainId: 97, toChainId: 31337, state } },
         ]);
         expect(await fx.sql`
           SELECT 1 FROM chain.anchor_sends WHERE transaction_id = ${transactionId}
@@ -1387,7 +1387,7 @@ describeDb("Registry publication and public lookup", () => {
         headers: { authorization: `Bearer ${tokens.operatorA}` },
       });
       const item = list.json().items.find((entry: { id: string }) => entry.id === batchId);
-      expect(item).toMatchObject({ chainId: 5611, confirmationState: "failed", needsAttention: true });
+      expect(item).toMatchObject({ chainId: 97, confirmationState: "failed", needsAttention: true });
       expect(item.moveRequest).toEqual(requested);
     });
 
@@ -1412,7 +1412,7 @@ describeDb("Registry publication and public lookup", () => {
         waitReason: "open_send",
       });
       expect(await transactionRow(transactionId)).toMatchObject({
-        chain_id: 5611,
+        chain_id: 97,
         move_to_chain_id: 31337,
         move_requested_at: new Date(first.requestedAt),
       });
@@ -1436,13 +1436,13 @@ describeDb("Registry publication and public lookup", () => {
       expect(response.json().moveRequest).toMatchObject({ lastCheckedAt: null, waitReason: null });
       const row = await transactionRow(transactionId);
       expect(row).toMatchObject({
-        chain_id: 5611, move_to_chain_id: 31337, move_checked_at: null, move_wait_reason: null,
+        chain_id: 97, move_to_chain_id: 31337, move_checked_at: null, move_wait_reason: null,
       });
       expect((row["move_requested_at"] as Date).getTime()).toBeGreaterThan(Date.now() - 60_000);
       expect(await resubmitAudits(batchId)).toEqual([
         {
           reason: "chain_move_requested",
-          detail: { fromChainId: 5611, toChainId: 31337, state: "failed", replacedToChainId: 56 },
+          detail: { fromChainId: 97, toChainId: 31337, state: "failed", replacedToChainId: 56 },
         },
       ]);
     });
@@ -1478,7 +1478,7 @@ describeDb("Registry publication and public lookup", () => {
       expect(response.json().retryable).toBe(false);
       expect(response.json().details).toEqual({
         reason: "other_transaction",
-        transactionChainId: 5611,
+        transactionChainId: 97,
         currentChainId: 31337,
       });
       expect(await transactionRow(transactionId)).toEqual(before);
@@ -1487,7 +1487,7 @@ describeDb("Registry publication and public lookup", () => {
 
     it.each([
       [56, "mainnet batch on a testnet deployment"],
-      [97, "batch on a chain outside the supported list"],
+      [5611, "batch on a chain outside the supported list"],
     ])("does not request a move across environments (%s: %s)", async (fromChainId) => {
       const { batchId, transactionId } = await stuckOnOldChain();
       await fx.sql`UPDATE chain.transactions SET chain_id = ${fromChainId} WHERE id = ${transactionId}`;
@@ -1508,7 +1508,7 @@ describeDb("Registry publication and public lookup", () => {
     it("shows a move the old chain's worker refused until a person resubmits again", async () => {
       const { batchId, transactionId } = await stuckOnOldChain();
       await resubmit(batchId);
-      // What the 5611 worker does on finding the batch there: drop the request, reconcile, audit.
+      // What the 97 worker does on finding the batch there: drop the request, reconcile, audit.
       await fx.sql`
         UPDATE chain.transactions
         SET move_to_chain_id = NULL, move_requested_at = NULL, state = 'reconciliation_required',
@@ -1519,7 +1519,7 @@ describeDb("Registry publication and public lookup", () => {
         INSERT INTO audit.events (command, resource_type, resource_id, reason, correlation_id, detail)
         VALUES ('anchor.batch.chain_move_refused', 'anchor_batch', ${batchId}, 'batch_on_chain',
                 ${`anchor-worker:${transactionId}`},
-                ${fx.sql.json({ fromChainId: 5611, toChainId: 31337, result: "batch_on_chain_transaction_unknown" })})
+                ${fx.sql.json({ fromChainId: 97, toChainId: 31337, result: "batch_on_chain_transaction_unknown" })})
       `;
       const listItem = async () =>
         (
@@ -1531,7 +1531,7 @@ describeDb("Registry publication and public lookup", () => {
         ).json().items.find((entry: { id: string }) => entry.id === batchId);
 
       expect(await listItem()).toMatchObject({
-        chainId: 5611,
+        chainId: 97,
         moveRequest: null,
         moveRefusal: {
           toChainId: 31337,

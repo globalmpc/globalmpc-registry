@@ -8,7 +8,7 @@ result counts, status/date and navigation affordance; retain the existing five-s
 | Directory stage | Approved published evidence snapshot | Five segments; no assessment remains unknown, never inferred from lifecycle |
 | Result count | Reviews included in that public snapshot | Count evidence items with reviewed status, labelled reviewed items; no private per-project requests |
 | Published / revoked | Registry version and explicit revocation | Revocation outranks published; do not rename published to live Current |
-| Demo stages | Explicit develop/5611 deployment-owner seed | Add five separately identified synthetic projects; actual evaluator produces differing stages |
+| Demo stages | Explicit develop deployment-owner seed | Add five separately identified synthetic projects; actual evaluator produces differing stages |
 | Existing records | Frozen publication/history | Preserve original three scenarios, user edits, versions, hashes and signatures |
 | Pagination | Public list response | Counts describe loaded projects, not an invented global total |
 

@@ -295,7 +295,7 @@ it("renders chain states distinctly, resubmits manually, and refreshes the batch
       i === 3
         ? { safeAddress: "0xsafe", calldataHash: "0xdata123456789abc" }
         : null,
-    chainId: 5611,
+    chainId: 97,
     moveRequest:
       i === 4
         ? {
@@ -329,13 +329,13 @@ it("renders chain states distinctly, resubmits manually, and refreshes the batch
     "Move to chain 56 requested",
   );
   expect(screen.getByTestId("anchor-move-41234567").textContent).toContain(
-    "waiting: a send is still open on chain 5611",
+    "waiting: a send is still open on chain 97",
   );
   expect(screen.getByTestId("anchor-move-51234567").textContent).toContain(
-    "the chain 5611 worker has not checked it yet",
+    "the chain 97 worker has not checked it yet",
   );
   expect(screen.getByTestId("anchor-move-refused-21234567").textContent).toBe(
-    "Move to chain 56 refused: the batch is already on chain 5611",
+    "Move to chain 56 refused: the batch is already on chain 97",
   );
   fireEvent.click(screen.getByRole("button", { name: "Resubmit" }));
   await waitFor(() =>

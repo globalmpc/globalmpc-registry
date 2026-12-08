@@ -8,9 +8,9 @@ vi.mock("../src/lib/session", () => ({ useSession: () => auth }));
 const projectId = "00000000-0000-4000-8000-000000000001";
 const reportId = "00000000-0000-4000-8000-000000000002";
 const url = `/api/v1/projects/${projectId}/cre-reports`;
-const report = { chainId: "5611", receiver: `0x${"12".repeat(20)}`, recordId: `0x${"34".repeat(32)}`,
+const report = { chainId: "97", receiver: `0x${"12".repeat(20)}`, recordId: `0x${"34".repeat(32)}`,
   registryVersion: "1", contentHash: `0x${"56".repeat(32)}`, observedAt: "1700000000", validUntil: "1700000300", sequence: "1", status: 2 };
-const workspace = () => ({ chainId: "5611", rpcConfigured: true, publication: { publicKey: "project-public", version: 1, status: "published" }, reports: [] as { id: string; report: typeof report }[] });
+const workspace = () => ({ chainId: "97", rpcConfigured: true, publication: { publicKey: "project-public", version: 1, status: "published" }, reports: [] as { id: string; report: typeof report }[] });
 beforeEach(() => { auth.token = "cookie-session"; });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 async function mount(routes: Parameters<typeof mockHttp>[0]) {
@@ -40,7 +40,7 @@ describe("CRE workspace", () => {
       if (++attempts === 1) throw new Error("network interrupted");
       data.reports = [{ id: reportId, report }]; return report;
     }, [`GET ${url}/${reportId}/delivery`]: { state: "matched", checkedAt: "1700000300", report, fresh: false } });
-    await screen.findByText("opBNB testnet (5611)");
+    await screen.findByText("BSC Testnet (97)");
     fireEvent.change(screen.getByLabelText("Receiver contract address"), { target: { value: report.receiver } });
     fireEvent.click(screen.getByRole("button", { name: "Generate report" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Generate report" }).hasAttribute("disabled")).toBe(false));
@@ -49,7 +49,7 @@ describe("CRE workspace", () => {
     const posts = calls.filter(c => c.method === "POST");
     expect(posts).toHaveLength(2);
     expect(posts[0]?.headers.get("idempotency-key")).toBe(posts[1]?.headers.get("idempotency-key"));
-    expect(posts[1]?.body).toEqual({ chainId: "5611", publicKey: "project-public", receiver: report.receiver, ttlSeconds: "300" });
+    expect(posts[1]?.body).toEqual({ chainId: "97", publicKey: "project-public", receiver: report.receiver, ttlSeconds: "300" });
     expect(posts[1]?.headers.has("authorization")).toBe(false);
     expect(screen.getByText("Receiver state not checked.")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Check receiver" }));
@@ -67,7 +67,7 @@ describe("CRE workspace", () => {
   });
   it("requires a valid receiver epoch before downloading workflow settings", async () => {
     await mount({ [`GET ${url}`]: workspace() });
-    await screen.findByText("opBNB testnet (5611)");
+    await screen.findByText("BSC Testnet (97)");
     fireEvent.change(screen.getByLabelText("Receiver contract address"), { target: { value: report.receiver } });
     const download = screen.getByRole("button", { name: "Download workflow configuration" });
     expect(download.hasAttribute("disabled")).toBe(true);

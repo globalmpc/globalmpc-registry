@@ -28,7 +28,6 @@ can be published. A public Explorer lets readers inspect published records and t
 
 - **BNB Smart Chain Mainnet (Chain ID: 56)** — intended production network; deployment pending.
 - **BSC Testnet (Chain ID: 97)** — RegistryStatusReceiver for CRE reports and batch commitments.
-- **opBNB Testnet (Chain ID: 5611)** — shared dev/test deployment.
 - **Local Anvil (Chain ID: 31337)** — development and automated testing.
 
 ## Contract Addresses
@@ -52,14 +51,13 @@ Local development and CI create their own contract addresses. Mainnet deployment
 BNB Smart Chain is set as the target network in these files:
 
 - [`packages/domain/src/chains.ts`](packages/domain/src/chains.ts) — the one list of supported
-  chains: 56 (BSC mainnet), 5611 (opBNB testnet) and 31337 (local chain).
+  chains: 56 (BSC mainnet), 97 (BSC testnet) and 31337 (local chain).
 - [`apps/api/src/config.ts`](apps/api/src/config.ts) — `CHAIN_ID` accepts only those chains; any
   other value stops the API at startup.
 - [`apps/api/src/bootstrap.ts`](apps/api/src/bootstrap.ts) — applies the same rule when the
   registry is initialized; `BOOTSTRAP_CHAIN_ID` defaults to `CHAIN_ID`.
 - [`apps/anchor-worker/src/anchor-config.ts`](apps/anchor-worker/src/anchor-config.ts) — refuses any
-  other `CHAIN_ID` too. Solo EOA anchoring is possible only on 31337 and, when listed in
-  `ANCHOR_EOA_CHAIN_IDS`, 5611. Mainnet anchors through the Safe only.
+  other `CHAIN_ID` too. Solo EOA anchoring is possible only on local Anvil (31337). Mainnet anchors through the Safe only.
 - [`contracts/foundry.toml`](contracts/foundry.toml) — declares a `bsc` RPC endpoint read from
   `BSC_RPC_URL`.
 - [`docs/operations/mainnet-contract.md`](docs/operations/mainnet-contract.md) — the BSC mainnet (Chain ID 56)

@@ -198,19 +198,13 @@ const CHAIN_PARAMS: Readonly<Partial<Record<number, ChainParams>>> = {
     rpcUrls: ["https://bsc-testnet-dataseed.bnbchain.org"],
     blockExplorerUrls: ["https://testnet.bscscan.com"],
   },
-  5611: {
-    chainName: "opBNB Testnet",
-    nativeCurrency: { name: "tBNB", symbol: "tBNB", decimals: 18 },
-    rpcUrls: ["https://opbnb-testnet-rpc.bnbchain.org"],
-    blockExplorerUrls: ["https://testnet.opbnbscan.com"],
-  },
   31337: {
     chainName: "Local chain",
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: ["http://127.0.0.1:8545"],
     blockExplorerUrls: [],
   },
-} satisfies Record<SupportedChainId | 97, ChainParams>;
+} satisfies Record<SupportedChainId, ChainParams>;
 
 export function chainDisplayName(chainId: number): string {
   return CHAIN_PARAMS[chainId]?.chainName ?? `chain ${chainId}`;
@@ -220,7 +214,7 @@ export function chainDisplayName(chainId: number): string {
  * Block explorer URL for a transaction hash.
  *
  * Visitors must be able to check a public record's tx hash on the chain's explorer themselves —
- * BscScan for BSC mainnet (56), opBNBScan for the opBNB testnet (5611). The local chain has no
+ * BscScan for BSC mainnet (56), BscScan for BSC Testnet (97). The local chain has no
  * explorer, so it, an unknown chain, or a value that is not hash-shaped gets no link — plain text
  * is better than sending them to a page that does not exist.
  */

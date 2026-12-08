@@ -1,7 +1,7 @@
 # CRE Receiver proxy
 
 Target: BSC Testnet97. Deploy a UUPS ERC1967 proxy using the existing dev deployer
-and admin. The5611 anchor and historical records remain unchanged.
+and admin.
 
 | Boundary | Authority / time | Scope and result |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ and admin. The5611 anchor and historical records remain unchanged.
 | Report identity | Pinned forwarder plus current workflow ID/owner | Authenticate before decoding; bind signed chain ID and receiver to block.chainid/address(this), the proxy |
 | Observation | Registry sequence and signed snapshot | Preserve existing TTL, status, replay, rollback and hash-continuity checks |
 | Upgrade | Current owner only, UUPS-compatible implementation | Proxy address and stored observations/configuration must survive; an unrelated caller cannot upgrade |
-| Network | Explicit chain97 or isolated31337 | Deployment refuses5611/56; CRE chain/RPC configuration is separate from the unchanged anchor chain |
+| Network | Explicit chain97 or isolated31337 | Deployments are restricted to the supported test environments |
 
 Acceptance: real proxy initialization, closed bootstrap, authorized configuration,
 negative authorization/domain tests, upgrade preserving stored reports and replay

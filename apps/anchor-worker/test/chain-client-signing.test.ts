@@ -27,7 +27,6 @@ import {
   signerAddress,
   type LogSearchReader,
 } from "../src/viem-chain-client.js";
-import { GAS_PRICE_ORACLE_ADDRESS } from "../src/chain-profile.js";
 const options = {
   rpcUrl: "http://rpc.test",
   chainId: 31337,
@@ -212,49 +211,24 @@ it("returns mined success and revert receipts without conflating them with pendi
 describe("L1 data fee", () => {
   const fees = { type: "eip1559", maxFeePerGas: 10n, maxPriorityFeePerGas: 1n } as const;
 
-  it("on opBNB reserves twice the oracle's quote for the transaction about to be signed", async () => {
-    const chain = createViemChainClient({ ...options, chainId: 5611 });
-    rpc.readContract.mockResolvedValue(1_000n);
-    expect(await chain.l1FeeBound({ ...input, gasLimit: 200000n, fees })).toBe(2_000n);
-
-    const call = rpc.readContract.mock.calls[0]![0] as { address: string; functionName: string; args: [`0x${string}`] };
-    expect(call).toMatchObject({ address: GAS_PRICE_ORACLE_ADDRESS, functionName: "getL1Fee" });
-    // Priced on the same calldata, gas limit and fees the send will carry.
-    expect(parseTransaction(call.args[0])).toMatchObject({
-      chainId: 5611,
-      to: options.contractAddress,
-      data: chain.encodeSubmitRoot(input).calldata,
-      gas: 200000n,
-      maxFeePerGas: 10n,
-      maxPriorityFeePerGas: 1n,
-    });
-  });
-
-  it.each([56, 31337])("on chain %i is 0 without asking the node", async (chainId) => {
+  it.each([56, 97, 31337])("on chain %i is 0 without asking the node", async (chainId) => {
     const chain = createViemChainClient({ ...options, chainId });
     expect(await chain.l1FeeBound({ ...input, gasLimit: 200000n, fees })).toBe(0n);
     expect(rpc.readContract).not.toHaveBeenCalled();
   });
 
-  it("propagates a failed quote instead of reserving nothing", async () => {
-    rpc.readContract.mockRejectedValue(new Error("oracle unavailable"));
-    await expect(
-      createViemChainClient({ ...options, chainId: 5611 }).l1FeeBound({ ...input, gasLimit: 200000n, fees }),
-    ).rejects.toThrow("oracle unavailable");
-  });
-
   it("reads the receipt's l1Fee as a hex quantity or bigint", () => {
-    expect(l1FeeOf({ l1Fee: "0x1f4" }, 5611)).toBe(500n);
-    expect(l1FeeOf({ l1Fee: 7n }, 5611)).toBe(7n);
+    expect(l1FeeOf({ l1Fee: "0x1f4" }, 97)).toBe(500n);
+    expect(l1FeeOf({ l1Fee: 7n }, 97)).toBe(7n);
     // BSC and anvil receipts carry none: their cost is gas alone.
     expect(l1FeeOf({}, 56)).toBe(0n);
     expect(l1FeeOf({ l1Fee: null }, 31337)).toBe(0n);
   });
 
-  it("refuses an opBNB receipt without a readable l1Fee instead of counting 0", () => {
-    expect(() => l1FeeOf({}, 5611)).toThrow("Receipt on chain 5611 carries no l1Fee");
-    expect(() => l1FeeOf({ l1Fee: "12" }, 5611)).toThrow("unreadable l1Fee");
-    expect(() => l1FeeOf({ l1Fee: -1n }, 5611)).toThrow("unreadable l1Fee");
+  it("accepts missing L1 fees and rejects malformed values", () => {
+    expect(l1FeeOf({}, 97)).toBe(0n);
+    expect(() => l1FeeOf({ l1Fee: "12" }, 97)).toThrow("unreadable l1Fee");
+    expect(() => l1FeeOf({ l1Fee: -1n }, 97)).toThrow("unreadable l1Fee");
   });
 });
 

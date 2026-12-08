@@ -9,7 +9,7 @@ assessment. A later deploy also resumes an unfinished seed; new demo versions us
 
 | Case | Authority / time | Input scope | Outcome / priority |
 | --- | --- | --- | --- |
-| Environment | Deployment configuration and chain ID | `develop`, opBNB testnet 5611 only | Refuse other environments before connecting to storage or DB |
+| Environment | Deployment configuration and chain ID | `develop`, BSC testnet 97 only | Refuse other environments before connecting to storage or DB |
 | Owner | Configured owning organization in the Registry | Existing Registry; no real account is created or changed | Ambiguous or missing owner fails closed |
 | Scenario identity | Stable v1 project key and seed audit markers | Seed-owned project only | Preserve user edits and revocations. Only untouched legacy fixture identities qualify for a profile correction. |
 | Partial run | Registry-wide advisory lock, committed start marker | Generated quarantined document | Resume after actual scan worker success; infection or timeout fails the seed task |

@@ -1,7 +1,6 @@
 import {
   BSC_MAINNET_CHAIN_ID,
   LOCAL_CHAIN_ID,
-  OPBNB_TESTNET_CHAIN_ID,
   type SupportedChainId,
 } from "@mpc/domain";
 
@@ -16,7 +15,7 @@ import {
 /**
  * Block tag a receipt's block must be at or below before it is `confirmed`.
  *
- * - `safe` — the node's safe head. On opBNB the block's batch is on BSC; on BSC it is fast-
+ * - `safe` — the node's safe head. On BSC it is fast-
  *   finality justified.
  * - `finalized` — the node's finalized head. Slower; no weaker anywhere.
  * - `none` — only `ANCHOR_CONFIRMATIONS` counts.
@@ -44,16 +43,12 @@ interface ChainProfile {
   readonly blockIntervalMs: number;
 }
 
-const PROFILES: Readonly<Record<SupportedChainId | 97, ChainProfile>> = {
+const PROFILES: Readonly<Record<SupportedChainId, ChainProfile>> = {
   // BSC fast finality: safe and finalized trail the head by about one block (measured
   // 2026-10-29), so the tag costs nothing and covers a reorg past 12 blocks. Not OP-stack: no
   // L1 data fee. Blocks measured at 0.45 s.
   97: { finalityTag: "finalized", l1DataFee: false, blockIntervalMs: 450 },
   [BSC_MAINNET_CHAIN_ID]: { finalityTag: "safe", l1DataFee: false, blockIntervalMs: 450 },
-  // opBNB testnet: 0.25 s blocks, so `ANCHOR_CONFIRMATIONS=12` is 3 s. The safe head — blocks
-  // whose batch is posted on BSC — trailed by ~50 blocks (~13 s) when measured. Every receipt
-  // carries `l1Fee`, the share for posting the batch.
-  [OPBNB_TESTNET_CHAIN_ID]: { finalityTag: "safe", l1DataFee: true, blockIntervalMs: 250 },
   // anvil reports safe and finalized 32 and 64 blocks behind its head — with 1 s blocks, a
   // minute of waiting in every e2e run for a chain nobody can reorg against our will. Its
   // automining makes the interval meaningless; 1 s sizes the search like before.
@@ -98,8 +93,7 @@ export const L1_FEE_RESERVE_MULTIPLIER = 2n;
  *
  * The search runs when the chain holds a batch the worker has no hash for — a send whose answer
  * was lost, found again on the next attempt, or a resubmission an operator starts hours later.
- * A fixed block count meant very different spans: 5,000 blocks were 83 minutes on anvil's 1 s
- * blocks, 21 minutes on opBNB. A missed log costs a person's attention, not funds, but a day
+ * A fixed block count meant very different spans: 5,000 Anvil blocks cover about 83 minutes. A missed log costs a person's attention, not funds, but a day
  * covers an operator's resubmission.
  */
 const DEFAULT_LOG_LOOKBACK_MS = 24 * 60 * 60 * 1000;

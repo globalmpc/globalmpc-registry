@@ -187,7 +187,7 @@ export interface LogSearchReader {
  *
  * Absence is concluded only when the searched head is newer than `submittedAt`. Behind a load
  * balancer `getBatch` and `eth_getLogs` can reach different nodes; one that lags has not yet seen
- * the block that stored the batch, and several blocks can share a second (opBNB: four), so a head
+ * the block that stored the batch, and several blocks can share a second, so a head
  * at that very second may still precede it. Such a search throws, like a failed or refused read:
  * none of them is proof of absence, and the caller waits and asks again instead of handing a batch
  * that is on chain to a person.

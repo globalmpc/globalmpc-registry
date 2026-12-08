@@ -15,11 +15,11 @@ describe("well-known development keys", () => {
 
   it("is allowed on the local chain only", () => {
     expect(() => assertNotDevKey("KEY", anvil0, 31337)).not.toThrow();
-    for (const chainId of [5611, 56, 97]) {
+    for (const chainId of [97, 56]) {
       expect(() => assertNotDevKey("KEY", anvil0, chainId), String(chainId)).toThrowError(
         /KEY is a public development key \(anvil\/hardhat or a committed fixture\)/,
       );
     }
-    expect(() => assertNotDevKey("KEY", fresh, 5611)).not.toThrow();
+    expect(() => assertNotDevKey("KEY", fresh, 97)).not.toThrow();
   });
 });

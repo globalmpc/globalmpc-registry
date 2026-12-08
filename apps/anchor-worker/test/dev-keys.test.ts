@@ -131,7 +131,7 @@ describe("public development keys", () => {
     expect(missing).toEqual([]);
     for (const { source, key } of fixtures) {
       const address = privateKeyToAccount(key).address;
-      expect(() => assertNotDevKey("KEY", address, 5611), source).toThrowError(/public development key/);
+      expect(() => assertNotDevKey("KEY", address, 97), source).toThrowError(/public development key/);
       expect(() => assertNotDevKey("KEY", address, 31337), source).not.toThrow();
     }
   });
