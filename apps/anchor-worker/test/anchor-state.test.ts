@@ -73,7 +73,6 @@ describe("finality judgment", () => {
 });
 
 describe("finality tag", () => {
-  // opBNB: 12 blocks deep is 3 s; the safe head trails the head by ~50 blocks.
   const deep = { observation: receipt(100, BLOCK_A), headBlockNumber: 150 };
 
   it("is not confirmed past the depth while the block is above the finalized head", () => {

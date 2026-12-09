@@ -47,15 +47,14 @@ describe("blockExplorerTxUrl", () => {
     expect(blockExplorerTxUrl(56, hash)).toBe(`https://bscscan.com/tx/${hash}`);
   });
 
-  it("links BSC testnet transactions to opBNBScan", () => {
+  it("links BSC testnet transactions to BscScan Testnet", () => {
     expect(blockExplorerTxUrl(97, hash)).toBe(`https://testnet.bscscan.com/tx/${hash}`);
-    expect(blockExplorerTxUrl(97, hash)).toBe(`https://testnet.bscscan.com/tx/${hash}`);
+    expect(blockExplorerTxUrl(5611, hash)).toBeNull();
   });
 
   it("makes no link for the local chain, an unknown chain, or a non-hash value", () => {
     expect(blockExplorerTxUrl(31337, hash)).toBeNull();
     expect(blockExplorerTxUrl(1, hash)).toBeNull();
-    // opBNB mainnet is not a chain the server runs on, so it gets no link either.
     expect(blockExplorerTxUrl(204, hash)).toBeNull();
     expect(blockExplorerTxUrl(56, "not-a-hash")).toBeNull();
     expect(blockExplorerTxUrl(97, "not-a-hash")).toBeNull();
@@ -65,10 +64,10 @@ describe("blockExplorerTxUrl", () => {
 describe("blockExplorerAddressUrl", () => {
   const address = `0x${"ab".repeat(20)}`;
 
-  it("links the anchor contract on BscScan and opBNBScan", () => {
+  it("links the anchor contract on BscScan mainnet and testnet", () => {
     expect(blockExplorerAddressUrl(56, address)).toBe(`https://bscscan.com/address/${address}`);
     expect(blockExplorerAddressUrl(97, address)).toBe(`https://testnet.bscscan.com/address/${address}`);
-    expect(blockExplorerAddressUrl(97, address)).toBe(`https://testnet.bscscan.com/address/${address}`);
+    expect(blockExplorerAddressUrl(5611, address)).toBeNull();
   });
 
   it("makes no link for the local chain, an unknown chain, or a non-address value", () => {

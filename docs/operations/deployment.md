@@ -18,6 +18,25 @@ Run the commands in this guide from the repository root.
 | [Release rollback](rollback.md) | Compatibility checks and the release rollback procedure |
 | [Mainnet contract](mainnet-contract.md) | Contract deployment procedure for mainnet (56) and what must be settled first |
 
+## Development cutover to BSC Testnet (97)
+
+This one-time cutover starts with an empty development project dataset. The operator
+retires all previous development projects, including unfinished batches and pending
+sends. Stop the old API and workers before switching databases. Provision a fresh
+development database and run the standard migrations. Before seeding or starting
+writers, have the database owner run this read-only check against the new database:
+
+```sql
+SELECT EXISTS (SELECT 1 FROM core.projects)
+    OR EXISTS (SELECT 1 FROM chain.transactions)
+    OR EXISTS (SELECT 1 FROM chain.anchor_sends) AS has_previous_data;
+```
+
+Proceed only if the result is false. If any rows exist, verify the database target and
+use a fresh database. Configure the development chain ID, RPC and CRE receiver for
+BSC Testnet before starting services. Chain 5611 is retired. Pending submissions
+from that network cannot be resumed or moved to 97 by this release.
+
 ## Secret injection
 
 Compose injects secret values directly through each service's `environment` block. It uses

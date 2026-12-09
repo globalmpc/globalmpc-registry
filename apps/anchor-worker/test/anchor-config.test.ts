@@ -104,7 +104,6 @@ describe("chain the worker anchors on", () => {
   });
 
   it("refuses startup on any other chain, naming the allowed ones", () => {
-    // 97 (BSC testnet) and 204 (opBNB mainnet) are near misses; roots there are never looked up.
     for (const value of ["5611", "204", "1", "0", "56.0", "0x38", "-56", "abc"]) {
       expect(() => loadAnchorConfig({ ...base, CHAIN_ID: value }), value).toThrowError(
         "CHAIN_ID must be one of 56 (BSC mainnet), 97 (BSC testnet), 31337 (local chain)",
@@ -169,7 +168,6 @@ describe("RPC endpoint chain", () => {
   });
 
   it("names both chains on a mismatch", () => {
-    // An opBNB mainnet or BSC testnet URL behind CHAIN_ID=97 is the likely slip.
     expect(rpcChainMismatch(97, 204)).toBe(
       "CHAIN_RPC_URL serves chain 204, but CHAIN_ID is 97; refusing to start",
     );
@@ -348,7 +346,6 @@ describe("log lookback", () => {
     loadAnchorConfig({ ...base, CHAIN_ID: chainId, ANCHOR_SIGNER_PRIVATE_KEY: generatePrivateKey(), ...env });
 
   it("defaults to a day of each chain's blocks", () => {
-    // 5,000 blocks were 21 minutes on opBNB's 0.25 s blocks.
     expect(on("97").logLookbackBlocks).toBe(192_000);
     expect(on("56").logLookbackBlocks).toBe(192_000);
     expect(on("31337").logLookbackBlocks).toBe(86_400);
