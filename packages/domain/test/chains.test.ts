@@ -17,7 +17,6 @@ describe("supported chains", () => {
   });
 
   it("refuses every other chain, including the BSC and opBNB networks that are not listed", () => {
-    // 5611 is BSC testnet and 204 opBNB mainnet — close enough to be typed by mistake.
     for (const id of [5611, 204, 1, 0, -56, 56.5, Number.NaN]) {
       expect(isSupportedChainId(id), String(id)).toBe(false);
     }
@@ -73,7 +72,6 @@ describe("the environment of a chain", () => {
   });
 
   it("gives no environment to a chain outside the list, testnet-looking or not", () => {
-    // 5611 is BSC testnet: "not mainnet" must not make it a testnet of ours.
     for (const id of [5611, 204, 1, 0]) expect(chainEnvironmentOf(id), String(id)).toBeNull();
   });
 

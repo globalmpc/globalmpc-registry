@@ -117,7 +117,6 @@ describe("loadConfig", () => {
   });
 
   it("accepts only BSC mainnet, the BSC testnet, and the local chain", () => {
-    // 97 (BSC testnet) and 204 (opBNB mainnet) are near misses for the networks that are allowed.
     for (const value of ["1", "5611", "204"]) {
       expect(() => loadConfig({ ...VALID, CHAIN_ID: value }), value).toThrowError(/CHAIN_ID/);
     }

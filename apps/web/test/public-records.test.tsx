@@ -336,7 +336,7 @@ it("links each hash match to the explorer of the chain it was stored on", async 
   const hrefs = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
   expect(hrefs).toContain(`https://bscscan.com/tx/${tx("b")}`);
   expect(hrefs).toContain(`https://testnet.bscscan.com/tx/${tx("d")}`);
-  // The local chain has no explorer — not a link to opBNBScan, where the hash does not exist.
+  // The local chain has no explorer — not a link to BscScan, where the hash does not exist.
   expect(hrefs.some((href) => href?.includes(tx("c")))).toBe(false);
 });
 it("paginates disclosure events while preserving scope and distinguishing corrections from revocations", async () => {
