@@ -14,12 +14,25 @@ interface IDeploymentSafe {
 }
 
 contract DeployRegistryStatusReceiver is Script, DevKeyGuard {
+    address internal constant BSC_MAINNET_FORWARDER = 0x76c9cf548b4179F8901cda1f8623568b58215E62;
     address internal constant BSC_TESTNET_FORWARDER = 0x76c9cf548b4179F8901cda1f8623568b58215E62;
 
+    function bscPins() internal pure virtual returns (address mainnet, address testnet) {
+        return (BSC_MAINNET_FORWARDER, BSC_TESTNET_FORWARDER);
+    }
+
+    function defaultForwarder() internal view returns (address) {
+        (address mainnet, address testnet) = bscPins();
+        if (block.chainid == 56) return mainnet;
+        if (block.chainid == 97) return testnet;
+        if (block.chainid == 31337) return address(0);
+        revert("Unsupported deployment chain");
+    }
+
     function run() external returns (RegistryStatusReceiver receiver) {
+        address forwarder = vm.envOr("CRE_FORWARDER", defaultForwarder());
         uint256 key = vm.envUint("ANCHOR_DEPLOYER_KEY");
         address admin = vm.envAddress("CRE_WORKFLOW_ADMIN");
-        address forwarder = vm.envOr("CRE_FORWARDER", BSC_TESTNET_FORWARDER);
         bytes32 workflowId = vm.envOr("CRE_WORKFLOW_ID", bytes32(0));
         address workflowOwner = vm.envOr("CRE_WORKFLOW_OWNER", address(0));
         uint256 ttl = vm.envOr("CRE_MAX_REPORT_TTL", uint256(3600));
@@ -36,13 +49,12 @@ contract DeployRegistryStatusReceiver is Script, DevKeyGuard {
         uint64 ttl,
         bool testnetEoa
     ) internal returns (RegistryStatusReceiver receiver) {
-        require(
-            block.chainid == 97 || block.chainid == 31337,
-            "Receiver deployment supports BSC Testnet97 or local31337 only"
-        );
+        address pinned = defaultForwarder();
+        require(vm.envOr("CRE_BSC_MAINNET", false) == (block.chainid == 56), "Mainnet deployment target mismatch");
+        require(block.chainid != 56 || !testnetEoa, "EOA mode forbidden on mainnet");
         if (block.chainid != 31337) {
             require(!publicDevAddress(vm.addr(key)) && !publicDevAddress(admin), "Public development key refused");
-            require(forwarder == BSC_TESTNET_FORWARDER, "Unexpected BSC Testnet forwarder");
+            require(forwarder == pinned, "Unexpected BSC forwarder");
         }
         require(
             forwarder.code.length > 0 && admin != address(0) && ttl > 0 && ttl <= 1 days
@@ -51,7 +63,7 @@ contract DeployRegistryStatusReceiver is Script, DevKeyGuard {
         );
         address pauser = admin;
         address upgrader = admin;
-        if (block.chainid == 97 && !testnetEoa) {
+        if (block.chainid != 31337 && !testnetEoa) {
             pauser = vm.envAddress("CRE_PAUSER");
             upgrader = vm.envAddress("CRE_UPGRADER");
             require(upgrader != address(0) && pauser != address(0), "Receiver roles must be configured");

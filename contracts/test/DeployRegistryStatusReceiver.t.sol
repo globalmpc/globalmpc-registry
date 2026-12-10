@@ -16,6 +16,16 @@ contract ReceiverDeployHarness is DeployRegistryStatusReceiver {
     }
 }
 
+contract DistinctPinHarness is ReceiverDeployHarness {
+    function bscPins() internal pure override returns (address, address) {
+        return (address(0x56), address(0x97));
+    }
+
+    function selected() external view returns (address) {
+        return defaultForwarder();
+    }
+}
+
 contract DeploymentSafeFixture {
     address public masterCopy;
     uint256 public getThreshold = 2;
@@ -45,7 +55,8 @@ contract DeploymentSafeFixture {
 
 contract DeployRegistryStatusReceiverTest is Test {
     ReceiverDeployHarness private harness;
-    address private constant FORWARDER = 0x76c9cf548b4179F8901cda1f8623568b58215E62;
+    address private constant MAINNET_FORWARDER = 0x76c9cf548b4179F8901cda1f8623568b58215E62;
+    address private constant TESTNET_FORWARDER = 0x76c9cf548b4179F8901cda1f8623568b58215E62;
 
     function setApprovedPolicy(string memory prefix) private {
         vm.setEnv(string.concat(prefix, "_THRESHOLD"), "2");
@@ -59,25 +70,24 @@ contract DeployRegistryStatusReceiverTest is Test {
         harness = new ReceiverDeployHarness();
     }
 
-    function testRefusesAccidentalOpBNBAndMainnetDeployment() public {
+    function testRefusesUnsupportedChain() public {
         vm.chainId(5611);
-        vm.expectRevert("Receiver deployment supports BSC Testnet97 or local31337 only");
+        vm.expectRevert("Unsupported deployment chain");
         harness.exercise(1, address(this), address(this));
-        vm.chainId(56);
-        vm.expectRevert("Receiver deployment supports BSC Testnet97 or local31337 only");
-        harness.exercise(1, address(this), address(this));
+        vm.expectRevert("Unsupported deployment chain");
+        harness.run();
     }
 
-    function testBscEoaModeStillRequiresOfficialForwarderAndPrivateRoles() public {
+    function checkBscEoaMode() private {
         vm.chainId(97);
         (address deployer, uint256 key) = makeAddrAndKey("cre-testnet-eoa-deployer");
         vm.deal(deployer, 1 ether);
         address admin = makeAddr("cre-testnet-eoa-admin");
         LocalStatusForwarder local = new LocalStatusForwarder();
-        vm.etch(FORWARDER, address(local).code);
-        vm.expectRevert("Unexpected BSC Testnet forwarder");
+        vm.etch(TESTNET_FORWARDER, address(local).code);
+        vm.expectRevert("Unexpected BSC forwarder");
         harness.exerciseEoa(key, admin, address(local));
-        RegistryStatusReceiver receiver = harness.exerciseEoa(key, admin, FORWARDER);
+        RegistryStatusReceiver receiver = harness.exerciseEoa(key, admin, TESTNET_FORWARDER);
         assertEq(receiver.owner(), admin);
         assertEq(receiver.upgradeAuthority(), admin);
         assertEq(receiver.emergencyPauser(), admin);
@@ -86,22 +96,46 @@ contract DeployRegistryStatusReceiverTest is Test {
 
     function testBscDeploymentAndRoleSafePreflight() public {
         // Both scenarios mutate the same process-wide Safe hash environment variables.
-        checkBscDeployment();
+        vm.setEnv("CRE_BSC_MAINNET", "false");
+        DistinctPinHarness distinct = new DistinctPinHarness();
+        vm.chainId(31337);
+        assertEq(distinct.selected(), address(0));
+        vm.chainId(97);
+        assertEq(distinct.selected(), address(0x97));
+        vm.expectRevert("Unexpected BSC forwarder");
+        distinct.exercise(1, address(this), address(0x56));
+        checkBscEoaMode();
+        checkBscDeployment(97, TESTNET_FORWARDER);
+        vm.chainId(56);
+        vm.expectRevert("Mainnet deployment target mismatch");
+        harness.exercise(1, address(this), MAINNET_FORWARDER);
+        vm.setEnv("CRE_BSC_MAINNET", "true");
+        assertEq(distinct.selected(), address(0x56));
+        vm.expectRevert("Unexpected BSC forwarder");
+        distinct.exercise(1, address(this), address(0x97));
+        vm.expectRevert("EOA mode forbidden on mainnet");
+        harness.exerciseEoa(1, address(this), MAINNET_FORWARDER);
+        checkBscDeployment(56, MAINNET_FORWARDER);
+        vm.chainId(97);
+        vm.expectRevert("Mainnet deployment target mismatch");
+        harness.exercise(1, address(this), TESTNET_FORWARDER);
+        vm.setEnv("CRE_BSC_MAINNET", "false");
         checkRoleSafePreflight();
     }
 
-    function checkBscDeployment() private {
-        vm.chainId(97);
+    function checkBscDeployment(uint256 chainId, address forwarder) private {
+        vm.chainId(chainId);
+        vm.etch(forwarder, hex"");
         (address signer, uint256 key) = makeAddrAndKey("receiver-bsc-deployer");
         vm.deal(signer, 1 ether);
-        vm.expectRevert("Unexpected BSC Testnet forwarder");
+        vm.expectRevert("Unexpected BSC forwarder");
         harness.exercise(key, address(this), address(this));
         vm.expectRevert("Public development key refused");
-        harness.exercise(key, 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266, FORWARDER);
+        harness.exercise(key, 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266, forwarder);
         vm.expectRevert("Invalid receiver configuration");
-        harness.exercise(key, address(this), FORWARDER);
+        harness.exercise(key, address(this), forwarder);
         LocalStatusForwarder local = new LocalStatusForwarder();
-        vm.etch(FORWARDER, address(local).code);
+        vm.etch(forwarder, address(local).code);
         address singleton = address(local);
         DeploymentSafeFixture adminSafe = new DeploymentSafeFixture(singleton);
         DeploymentSafeFixture upgradeSafe = new DeploymentSafeFixture(singleton);
@@ -116,51 +150,51 @@ contract DeployRegistryStatusReceiverTest is Test {
         vm.setEnv("CRE_PAUSER", vm.toString(pauser));
         vm.setEnv("CRE_UPGRADER", vm.toString(address(0)));
         vm.expectRevert("Receiver roles must be configured");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         vm.setEnv("CRE_UPGRADER", vm.toString(upgrader));
         vm.setEnv("CRE_PAUSER", vm.toString(address(0)));
         vm.expectRevert("Receiver roles must be configured");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         vm.setEnv("CRE_PAUSER", "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
         vm.expectRevert("Public development key refused");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         vm.setEnv("CRE_PAUSER", vm.toString(pauser));
         vm.setEnv("CRE_UPGRADER", "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
         vm.expectRevert("Public development key refused");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         vm.setEnv("CRE_PAUSER", vm.toString(makeAddr("non-contract-pauser")));
         vm.setEnv("CRE_UPGRADER", vm.toString(upgrader));
         vm.expectRevert("Unexpected Safe proxy");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         vm.setEnv("CRE_PAUSER", vm.toString(pauser));
         upgradeSafe.setConfiguration(1, address(0));
         vm.expectRevert("Invalid Safe threshold");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         upgradeSafe.setConfiguration(2, address(0x1234));
         vm.expectRevert("Safe modules must be disabled");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         upgradeSafe.setConfiguration(2, address(0));
         vm.setEnv("CRE_PAUSER", vm.toString(admin));
         vm.expectRevert("Use one shared Safe or three distinct Safes");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         vm.setEnv("CRE_UPGRADER", vm.toString(admin));
         vm.setEnv("CRE_PAUSER_THRESHOLD", "3");
         vm.expectRevert("Invalid Safe threshold");
-        harness.exercise(key, admin, FORWARDER);
+        harness.exercise(key, admin, forwarder);
         setApprovedPolicy("CRE_PAUSER");
         {
-            RegistryStatusReceiver shared = harness.exercise(key, admin, FORWARDER);
+            RegistryStatusReceiver shared = harness.exercise(key, admin, forwarder);
             assertEq(shared.owner(), admin);
             assertEq(shared.upgradeAuthority(), admin);
             assertEq(shared.emergencyPauser(), admin);
         }
         vm.setEnv("CRE_PAUSER", vm.toString(pauser));
         vm.setEnv("CRE_UPGRADER", vm.toString(upgrader));
-        RegistryStatusReceiver receiver = harness.exercise(key, admin, FORWARDER);
+        RegistryStatusReceiver receiver = harness.exercise(key, admin, forwarder);
         assertEq(receiver.owner(), admin);
         assertEq(receiver.emergencyPauser(), pauser);
         assertEq(receiver.upgradeAuthority(), upgrader);
-        assertEq(receiver.trustedForwarder(), FORWARDER);
+        assertEq(receiver.trustedForwarder(), forwarder);
         assertEq(receiver.expectedWorkflowId(), bytes32(0));
         address nominee = makeAddr("successor-upgrader");
         vm.prank(upgrader);

@@ -28,7 +28,7 @@ On public chains, batch commitments are accepted only through the authenticated 
 
 Point the CRE workflow at the Receiver proxy for the epoch-aware protocol.
 
-For BSC Testnet (97), configure the ignored deployment environment with a funded
+For BSC mainnet (56) and BSC Testnet (97), configure the ignored deployment environment with a funded
 `ANCHOR_DEPLOYER_KEY`, one shared Safe address or three distinct Safe addresses in `CRE_WORKFLOW_ADMIN`, `CRE_PAUSER` and
 `CRE_UPGRADER`, with approved signer thresholds and module settings. Verify the Safe addresses and configuration
 before deployment and every role transfer. Provide the approved runtime hashes through
@@ -87,6 +87,24 @@ seconds). Omit both workflow fields before registration to start with report acc
 forge test --root contracts
 forge script --root contracts contracts/script/DeployRegistryStatusReceiver.s.sol:DeployRegistryStatusReceiver \
   --rpc-url "$BSC_TESTNET_RPC_URL" --chain-id 97 --broadcast --slow
+```
+
+For BSC mainnet, confirm that `cast chain-id --rpc-url "$BSC_RPC_URL"` returns `56`.
+Check the production address for `binance_smart_chain-mainnet` with
+`cre workflow supported-chains --output json`. Use its `address` field when
+verifying the mainnet pin. Leave `CRE_FORWARDER` unset to use the chain-specific
+default. With the approved Safe settings loaded, simulate from the repository root:
+
+```sh
+CRE_BSC_MAINNET=true CRE_TESTNET_EOA=false forge script --root contracts \
+  contracts/script/DeployRegistryStatusReceiver.s.sol:DeployRegistryStatusReceiver --rpc-url "$BSC_RPC_URL"
+```
+
+After release approval, broadcast the same deployment:
+
+```sh
+CRE_BSC_MAINNET=true CRE_TESTNET_EOA=false forge script --root contracts \
+  contracts/script/DeployRegistryStatusReceiver.s.sol:DeployRegistryStatusReceiver --rpc-url "$BSC_RPC_URL" --broadcast --slow
 ```
 
 Bind the registered ID and owner via `configureWorkflow(bytes32,address)` from the workflow
