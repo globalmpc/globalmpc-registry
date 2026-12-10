@@ -140,6 +140,22 @@ contract DeployRegistryStatusReceiverTest is Test {
         vm.expectRevert("Safe modules must be disabled");
         harness.exercise(key, admin, FORWARDER);
         upgradeSafe.setConfiguration(2, address(0));
+        vm.setEnv("CRE_PAUSER", vm.toString(admin));
+        vm.expectRevert("Use one shared Safe or three distinct Safes");
+        harness.exercise(key, admin, FORWARDER);
+        vm.setEnv("CRE_UPGRADER", vm.toString(admin));
+        vm.setEnv("CRE_PAUSER_THRESHOLD", "3");
+        vm.expectRevert("Invalid Safe threshold");
+        harness.exercise(key, admin, FORWARDER);
+        setApprovedPolicy("CRE_PAUSER");
+        {
+            RegistryStatusReceiver shared = harness.exercise(key, admin, FORWARDER);
+            assertEq(shared.owner(), admin);
+            assertEq(shared.upgradeAuthority(), admin);
+            assertEq(shared.emergencyPauser(), admin);
+        }
+        vm.setEnv("CRE_PAUSER", vm.toString(pauser));
+        vm.setEnv("CRE_UPGRADER", vm.toString(upgrader));
         RegistryStatusReceiver receiver = harness.exercise(key, admin, FORWARDER);
         assertEq(receiver.owner(), admin);
         assertEq(receiver.emergencyPauser(), pauser);

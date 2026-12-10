@@ -54,8 +54,11 @@ contract DeployRegistryStatusReceiver is Script, DevKeyGuard {
         if (block.chainid == 97 && !testnetEoa) {
             pauser = vm.envAddress("CRE_PAUSER");
             upgrader = vm.envAddress("CRE_UPGRADER");
-            require(admin != pauser && admin != upgrader && pauser != upgrader, "Receiver roles must be distinct");
             require(upgrader != address(0) && pauser != address(0), "Receiver roles must be configured");
+            require(
+                (admin == pauser && admin == upgrader) || (admin != pauser && admin != upgrader && pauser != upgrader),
+                "Use one shared Safe or three distinct Safes"
+            );
             require(!publicDevAddress(upgrader) && !publicDevAddress(pauser), "Public development key refused");
             bytes32 proxyHash = vm.envBytes32("REGISTRY_SAFE_PROXY_CODE_HASH");
             bytes32 singletonHash = vm.envBytes32("REGISTRY_SAFE_IMPLEMENTATION_CODE_HASH");
