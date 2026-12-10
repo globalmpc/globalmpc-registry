@@ -59,23 +59,20 @@ contract DeployRegistryStatusReceiverTest is Test {
         harness = new ReceiverDeployHarness();
     }
 
-    function testRefusesAccidentalOpBNBAndMainnetDeployment() public {
+    function testRefusesUnsupportedChain() public {
         vm.chainId(5611);
-        vm.expectRevert("Receiver deployment supports BSC Testnet97 or local31337 only");
-        harness.exercise(1, address(this), address(this));
-        vm.chainId(56);
-        vm.expectRevert("Receiver deployment supports BSC Testnet97 or local31337 only");
+        vm.expectRevert("Unsupported deployment chain");
         harness.exercise(1, address(this), address(this));
     }
 
-    function testBscEoaModeStillRequiresOfficialForwarderAndPrivateRoles() public {
+    function checkBscEoaMode() private {
         vm.chainId(97);
         (address deployer, uint256 key) = makeAddrAndKey("cre-testnet-eoa-deployer");
         vm.deal(deployer, 1 ether);
         address admin = makeAddr("cre-testnet-eoa-admin");
         LocalStatusForwarder local = new LocalStatusForwarder();
         vm.etch(FORWARDER, address(local).code);
-        vm.expectRevert("Unexpected BSC Testnet forwarder");
+        vm.expectRevert("Unexpected BSC forwarder");
         harness.exerciseEoa(key, admin, address(local));
         RegistryStatusReceiver receiver = harness.exerciseEoa(key, admin, FORWARDER);
         assertEq(receiver.owner(), admin);
@@ -86,15 +83,29 @@ contract DeployRegistryStatusReceiverTest is Test {
 
     function testBscDeploymentAndRoleSafePreflight() public {
         // Both scenarios mutate the same process-wide Safe hash environment variables.
-        checkBscDeployment();
+        vm.setEnv("CRE_BSC_MAINNET", "false");
+        checkBscEoaMode();
+        checkBscDeployment(97);
+        vm.chainId(56);
+        vm.expectRevert("Mainnet deployment target mismatch");
+        harness.exercise(1, address(this), FORWARDER);
+        vm.setEnv("CRE_BSC_MAINNET", "true");
+        vm.expectRevert("EOA mode forbidden on mainnet");
+        harness.exerciseEoa(1, address(this), FORWARDER);
+        checkBscDeployment(56);
+        vm.chainId(97);
+        vm.expectRevert("Mainnet deployment target mismatch");
+        harness.exercise(1, address(this), FORWARDER);
+        vm.setEnv("CRE_BSC_MAINNET", "false");
         checkRoleSafePreflight();
     }
 
-    function checkBscDeployment() private {
-        vm.chainId(97);
+    function checkBscDeployment(uint256 chainId) private {
+        vm.chainId(chainId);
+        vm.etch(FORWARDER, hex"");
         (address signer, uint256 key) = makeAddrAndKey("receiver-bsc-deployer");
         vm.deal(signer, 1 ether);
-        vm.expectRevert("Unexpected BSC Testnet forwarder");
+        vm.expectRevert("Unexpected BSC forwarder");
         harness.exercise(key, address(this), address(this));
         vm.expectRevert("Public development key refused");
         harness.exercise(key, 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266, FORWARDER);

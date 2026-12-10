@@ -14,12 +14,12 @@ interface IDeploymentSafe {
 }
 
 contract DeployRegistryStatusReceiver is Script, DevKeyGuard {
-    address internal constant BSC_TESTNET_FORWARDER = 0x76c9cf548b4179F8901cda1f8623568b58215E62;
+    address internal constant BSC_FORWARDER = 0x76c9cf548b4179F8901cda1f8623568b58215E62;
 
     function run() external returns (RegistryStatusReceiver receiver) {
         uint256 key = vm.envUint("ANCHOR_DEPLOYER_KEY");
         address admin = vm.envAddress("CRE_WORKFLOW_ADMIN");
-        address forwarder = vm.envOr("CRE_FORWARDER", BSC_TESTNET_FORWARDER);
+        address forwarder = vm.envOr("CRE_FORWARDER", BSC_FORWARDER);
         bytes32 workflowId = vm.envOr("CRE_WORKFLOW_ID", bytes32(0));
         address workflowOwner = vm.envOr("CRE_WORKFLOW_OWNER", address(0));
         uint256 ttl = vm.envOr("CRE_MAX_REPORT_TTL", uint256(3600));
@@ -36,13 +36,12 @@ contract DeployRegistryStatusReceiver is Script, DevKeyGuard {
         uint64 ttl,
         bool testnetEoa
     ) internal returns (RegistryStatusReceiver receiver) {
-        require(
-            block.chainid == 97 || block.chainid == 31337,
-            "Receiver deployment supports BSC Testnet97 or local31337 only"
-        );
+        require(block.chainid == 56 || block.chainid == 97 || block.chainid == 31337, "Unsupported deployment chain");
+        require(vm.envOr("CRE_BSC_MAINNET", false) == (block.chainid == 56), "Mainnet deployment target mismatch");
+        require(block.chainid != 56 || !testnetEoa, "EOA mode forbidden on mainnet");
         if (block.chainid != 31337) {
             require(!publicDevAddress(vm.addr(key)) && !publicDevAddress(admin), "Public development key refused");
-            require(forwarder == BSC_TESTNET_FORWARDER, "Unexpected BSC Testnet forwarder");
+            require(forwarder == BSC_FORWARDER, "Unexpected BSC forwarder");
         }
         require(
             forwarder.code.length > 0 && admin != address(0) && ttl > 0 && ttl <= 1 days
@@ -51,7 +50,7 @@ contract DeployRegistryStatusReceiver is Script, DevKeyGuard {
         );
         address pauser = admin;
         address upgrader = admin;
-        if (block.chainid == 97 && !testnetEoa) {
+        if (block.chainid != 31337 && !testnetEoa) {
             pauser = vm.envAddress("CRE_PAUSER");
             upgrader = vm.envAddress("CRE_UPGRADER");
             require(upgrader != address(0) && pauser != address(0), "Receiver roles must be configured");
