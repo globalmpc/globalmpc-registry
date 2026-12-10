@@ -11,8 +11,14 @@ after audit fixes and re-verification.
 | Batch and report writes | Configured CRE workflow and emergency pause authority | Existing batches and observations under the same proxy | Pause blocks writes. Status and commitment reads remain available |
 | Receiver workflow | Registered workflow identity and signed epoch | Forwarder, workflow identity, chain, proxy, epoch | Pause or an old epoch prevents a positive live result |
 | Receiver record | Authorized Registry workflow, latest accepted report per epoch | Record ID, sequence, version, hash, observation and deadline | A fresh epoch resets sequence ordering. Version rollback and same-version hash conflicts are rejected across epochs |
-| Proxy implementation | Separate upgrade authority during rollout | Reviewed code and compatible storage | One-way upgrade lock preserves ordinary operations |
+| Proxy implementation | Assigned upgrade authority during rollout | Reviewed code and compatible storage | One-way upgrade lock preserves ordinary operations |
 | Safe deployment configuration | Deployment and role-transfer operators | Approved Safe addresses, signer thresholds and module configuration | Verify each Safe off-chain using the [deployment checklist](../../contracts/README.md#cre-receiver) |
+
+| Initial role addresses | Deployment decision |
+|---|---|
+| One approved Safe for all three roles | Verify the live Safe against every role's approved signer policy. One quorum controls workflow configuration, pause, recovery and implementation upgrades until locked. |
+| Three different approved Safes | Verify each role independently and initialize with role separation enabled. |
+| Only two addresses | Reject before broadcasting. |
 
 The Receiver authorizes the stored role addresses. Role separation applies when the current
 initializer or status-only migration configures three distinct roles, or when a proxy already
@@ -94,7 +100,7 @@ Transport failures and gateway 5xx retain the reservation because delivery may b
    against the old Receiver. Pause the old Receiver through its emergency Safe and stop the old CRE
    workflow. Account for the last finalized block and preserve any commitments accepted before the pause.
 2. Verify the replacement Forwarder's chain and address against Chainlink's deployment record. Deploy a
-   new Receiver with distinct Safe role addresses, bind the new workflow, and configure CRE to sign for the new
+   new Receiver with the approved shared Safe or three distinct Safes, bind the new workflow, and configure CRE to sign for the new
    Receiver and its epoch.
 3. Verify a finalized CRE delivery and the matching Registry proof on staging. Switch the deployment
    config for new submissions only. Keep historical proof links and the original Receiver readable.

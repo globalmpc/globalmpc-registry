@@ -29,7 +29,7 @@ On public chains, batch commitments are accepted only through the authenticated 
 Point the CRE workflow at the Receiver proxy for the epoch-aware protocol.
 
 For BSC Testnet (97), configure the ignored deployment environment with a funded
-`ANCHOR_DEPLOYER_KEY`, separate Safe addresses in `CRE_WORKFLOW_ADMIN`, `CRE_PAUSER` and
+`ANCHOR_DEPLOYER_KEY`, one shared Safe address or three distinct Safe addresses in `CRE_WORKFLOW_ADMIN`, `CRE_PAUSER` and
 `CRE_UPGRADER`, with approved signer thresholds and module settings. Verify the Safe addresses and configuration
 before deployment and every role transfer. Provide the approved runtime hashes through
 `REGISTRY_SAFE_PROXY_CODE_HASH` and `REGISTRY_SAFE_IMPLEMENTATION_CODE_HASH`. Before broadcasting,

@@ -16,9 +16,9 @@ journey before broadcasting.
 ## Safe verification for mainnet
 
 Any deployment path enabled for chain 56 must verify all three Safe role addresses before
-broadcasting. Reuse the testnet deploy script's checks for distinct addresses, approved proxy and
+broadcasting. Reuse the testnet deploy script's checks for one shared Safe or three distinct Safes, approved proxy and
 singleton code hashes, a signer threshold of at least two, and an empty module list. The mainnet
-path must reject the testnet single-account option. Exercise both acceptance of the approved
+path must reject the testnet EOA option, including when the three roles share a Safe. Exercise both acceptance of the approved
 configuration and rejection of an EOA, a low threshold, and an enabled module in staging.
 
 Before nominating a replacement, and again immediately before acceptance, use the
