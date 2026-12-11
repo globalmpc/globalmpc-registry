@@ -4,11 +4,29 @@ The BSC mainnet deployment is pending. The product contract for the current desi
 upgradeable `RegistryStatusReceiver`, which stores Registry observations and batch commitments
 at one proxy address. The separate Anchor and status-only proxy deployments are historical.
 
-The deployment script currently accepts BSC Testnet and local Anvil. Before enabling mainnet,
-validate the official Chainlink Forwarder on chain 56, configure the reviewed workflow and Safe
-roles, and deliver confirmed batches using the batch report format. Enable chain 56 in the API
-configuration, the anchor worker's CRE chain validation, and the CRE workflow's chain selector
-after verifying the mainnet selector and exercising the end-to-end delivery path. Verify the public proof against the committed root and retain each historical
+## Receiver deployment
+
+| Target | Operator configuration | Pre-broadcast decision |
+|---|---|---|
+| BSC mainnet (56) | Set `CRE_BSC_MAINNET=true` for this invocation and keep `CRE_TESTNET_EOA=false`. Supply the approved Safe policy for each role. | Verify the production Forwarder has code at the pinned address and validate all three roles, including a shared Safe. |
+| BSC Testnet (97) or Anvil (31337) | Leave the mainnet flag unset or false. | Use the existing deployment policy for that network. |
+| Other network or mismatched mainnet flag | Any role configuration | Stop before broadcasting. |
+
+Chainlink CRE lists `binance_smart_chain-mainnet` with production Forwarder
+`0x76c9cf548b4179F8901cda1f8623568b58215E62`. Confirm the production address for the tenant
+with `cre workflow supported-chains --output json` and compare it with the pinned address
+before release. See the [Chainlink Forwarder Directory](https://docs.chain.link/cre/guides/workflow/using-evm-client/forwarder-directory)
+and the [Safe configuration instructions](../../contracts/README.md#cre-receiver).
+
+From `contracts/`, rehearse with
+`CRE_BSC_MAINNET=true forge script script/DeployRegistryStatusReceiver.s.sol --rpc-url bsc`.
+This command simulates deployment. Publishing requires a separate operator broadcast.
+A Receiver initialized with an empty workflow identity rejects reports until its owner configures the workflow.
+
+## CRE delivery readiness
+
+Configure and verify chain 56 in the API, worker and CRE workflow before enabling delivery.
+Exercise the confirmed-batch flow end to end in staging. Verify the public proof against the committed root and retain each historical
 proof's chain and contract address. Have the independent security reviewer assess post-transfer changes to Safe owners, thresholds and modules,
 including their effect on upgrades before the permanent lock. Obtain independent security review and exercise the staging
 journey before broadcasting.
