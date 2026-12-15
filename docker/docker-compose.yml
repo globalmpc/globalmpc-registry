@@ -171,6 +171,7 @@ services:
   api:
     build: *build
     depends_on:
+      anvil: { condition: service_started }
       postgres: { condition: service_healthy }
       login-roles: { condition: service_completed_successfully }
       minio-init: { condition: service_completed_successfully }
@@ -183,6 +184,7 @@ services:
       # The web origin: invitation links, the passkey origin and the OIDC redirect base.
       WEB_ORIGIN: http://localhost:3000
       CHAIN_ID: "31337"
+      CRE_CHAIN_RPC_URL: http://anvil:8545
       NODE_ENV: development
       # Google sign-in: off unless both id and secret are set.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}

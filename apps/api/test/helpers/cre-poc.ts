@@ -113,7 +113,10 @@ export async function runCreRegistryPoc(): Promise<void> {
     await fx.sql`UPDATE core.source_connections SET effective_at_field='effectiveAt' WHERE id=${fx.connectionA}`;
     let mockStatus = "valid";
     const effectiveAt = new Date(Date.now() - 3600_000).toISOString();
-    app = await buildServer(loadConfig(testEnv()), fx.appSql, {
+    child = spawn(process.env["ANVIL_BIN"] ?? "anvil", ["--host", "127.0.0.1", "--port", "0", "--chain-id", "31337", "--color", "never"],
+      { stdio: ["ignore", "pipe", "ignore"] });
+    const port = await ownedAnvilPort(child);
+    app = await buildServer(loadConfig({ ...testEnv(), CRE_CHAIN_RPC_URL: `http://127.0.0.1:${port}` }), fx.appSql, {
       fetchImpl: (async () => new Response(JSON.stringify({ licenseId: "SYNTHETIC-1", status: mockStatus, effectiveAt }), { status: 200 })) as typeof fetch,
       resolveHost: async () => ["203.0.113.10"],
     });
@@ -130,6 +133,7 @@ export async function runCreRegistryPoc(): Promise<void> {
     await seedReviewedClaim(fx, first["receiptId"] as string);
 
     process.stdout.write("Stage: computed ledger and independent publication through real API\n");
+    json(await publishProject(api, fx.sql, { drafter: operator, publisher }, fx.projectA));
     const assessed = json(await post(`/api/v1/projects/${fx.projectA}/evidence-ledger`, {}));
     const publication = json(await publishProject(api, fx.sql, { drafter: operator, publisher }, fx.projectA,
       { projection: await projectProjection(fx.sql, fx.projectA, { evidenceLedger: assessed["publicProjection"] }) }));
@@ -139,9 +143,6 @@ export async function runCreRegistryPoc(): Promise<void> {
     const publicKey = await projectKeyOf(fx.sql, fx.projectA);
 
     process.stdout.write("Stage: isolated Anvil deployment\n");
-    child = spawn(process.env["ANVIL_BIN"] ?? "anvil", ["--host", "127.0.0.1", "--port", "0", "--chain-id", "31337", "--color", "never"],
-      { stdio: ["ignore", "pipe", "ignore"] });
-    const port = await ownedAnvilPort(child);
     const transport = http(`http://127.0.0.1:${port}`, { retryCount: 0, timeout: 1000 });
     const client = createPublicClient({ chain: foundry, transport, pollingInterval: 50 });
     let ready = false;
@@ -172,8 +173,23 @@ export async function runCreRegistryPoc(): Promise<void> {
       abi: receiverArtifact.abi, functionName: "initialize", args: [forwarder, workflowId, account.address, 3600n, account.address, account.address, account.address],
     })]);
     const metadata = `${workflowId}${"00".repeat(10)}${account.address.slice(2)}0001` as Hex;
-    const report = async () => json(await post(`/api/v1/projects/${fixture.projectA}/cre-reports`,
-      { publicKey, chainId: "31337", receiver: receiver.toLowerCase(), ttlSeconds: "300" }));
+    const report = async () => {
+      const path = `/api/v1/projects/${fixture.projectA}/cre-reports`;
+      const key = idempotencyKey();
+      const observation = json(await post(path,
+        { publicKey, chainId: "31337", receiver: receiver.toLowerCase(), ttlSeconds: "300", ordered: true, workflowEpoch: "1" }, operator, { "idempotency-key": key }));
+      // This isolated child mines on transactions only. A slow fixture can cross
+      // a second without advancing its head between issuance and verification.
+      const observedAt = BigInt(observation["observedAt"] as string);
+      if ((await client.getBlock({ blockTag: "latest" })).timestamp < observedAt) {
+        await testClient.setNextBlockTimestamp({ timestamp: observedAt });
+        await testClient.mine({ blocks: 1 });
+      }
+      const checked = json(await api.inject({ method: "GET", url: `${path}/${observation["sequence"]}/publication`,
+        headers: { authorization: `Bearer ${operator}`, "idempotency-key": key } }));
+      assert.deepEqual(checked, observation);
+      return observation;
+    };
     const encode = (value: Record<string,unknown>) => encodeAbiParameters(
       parseAbiParameters("uint256,address,bytes32,uint64,bytes32,uint64,uint64,uint64,uint8,uint64"),
       [BigInt(value["chainId"] as string), value["receiver"] as Address, value["recordId"] as Hex,
@@ -188,7 +204,18 @@ export async function runCreRegistryPoc(): Promise<void> {
       functionName: "isCurrent", args: [recordId] });
 
     process.stdout.write("Stage: current observation, contract delivery and exact transport expiry\n");
-    const positive = await report(); assert.equal(positive["status"], 1); await deliver(positive);
+    const missed = await report();
+    assert.equal(missed["registryVersion"], "1");
+    assert.equal(missed["status"], 2);
+    // Losing the first response must not advance delivery ahead of the chain.
+    const retry = await report();
+    assert.equal(retry["registryVersion"], "1");
+    await deliver(retry);
+    assert.equal(await current(retry["recordId"] as Hex), false);
+    const positive = await report();
+    assert.equal(positive["registryVersion"], "2");
+    assert.equal(positive["status"], 1);
+    await deliver(positive);
     const recordId = positive["recordId"] as Hex;
     assert.equal(await current(recordId), true);
     const snapshot = await testClient.snapshot();
@@ -202,7 +229,10 @@ export async function runCreRegistryPoc(): Promise<void> {
     const pauseSnapshot = await testClient.snapshot();
     for (const functionName of ["pause", "unpause"]) {
       const receipt = await client.waitForTransactionReceipt({ hash: await wallet.writeContract({
-        address: receiver, abi: receiverArtifact.abi, functionName, args: [],
+        address: receiver, abi: receiverArtifact.abi, functionName,
+        args: functionName === "pause" ? [] : [await client.readContract({
+          address: receiver, abi: receiverArtifact.abi, functionName: "workflowEpoch",
+        })],
       }) });
       assert.equal(receipt.status, "success");
       assert.equal(await current(recordId), false);

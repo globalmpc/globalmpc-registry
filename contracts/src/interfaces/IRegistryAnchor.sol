@@ -38,8 +38,6 @@ interface IRegistryAnchor {
         bytes32 manifestHash;
         uint32 recordCount;
         uint64 submittedAt;
-        bool revoked;
-        bytes32 supersededBy;
     }
 
     function getBatch(bytes32 batchId) external view returns (Batch memory);
