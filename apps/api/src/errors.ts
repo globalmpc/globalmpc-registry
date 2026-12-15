@@ -95,8 +95,8 @@ export const tooManyRequests = (
   details?: Record<string, unknown>,
 ) => new AppError(code, message, 429, true, details);
 
-export const unavailable = (code: string, message: string) =>
-  new AppError(code, message, 503, true);
+export const unavailable = (code: string, message: string, details?: Record<string, unknown>) =>
+  new AppError(code, message, 503, true, details);
 
 export function toErrorEnvelope(error: unknown, correlationId: string): ErrorEnvelope {
   if (error instanceof AppError) {

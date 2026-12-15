@@ -7,6 +7,41 @@ is. So a rollback is safe only when **the previous release's code still works on
 schema**, and that is something to find out before the newer release ships, not during an
 incident.
 
+## CRE publication cutover and rollback
+
+Migration 0179 adds a nullable issuance epoch. Apply it before starting the
+new API. Older images omit that column. After rollback keep the column and
+treat reports issued by those images as legacy observations on re-upgrade.
+
+For a workflow replacement, pause scheduling and drain pending executions.
+When sharing a binding with the batch trigger, stop new submissions but keep
+reconciliation running. Before reopening, verify a fresh observation, rejection
+of a mismatched key and the batch lookup and delivery path if enabled.
+
+### Receiver binding during cutover
+
+Follow the [Receiver upgrade procedure](contract-upgrade-design.md). Before each
+Safe signature record chain, proxy, trusted forwarder, paused flag, workflow ID,
+owner and epoch at one finalized block with its number and hash. Stop on drift
+or unavailable finality. Confirm the actual deployed artifact ID and owner.
+
+- For an unchanged active binding, match the current epoch. No transaction is needed.
+- To replace an existing identity, have the emergency pauser call `pause()` if
+  active. Read the confirmed paused epoch P. Deploy the replacement with
+  `workflowEpoch` P+2. The owner calls `configureWorkflow(id, owner)` while paused,
+  advancing to P+1. If the identity stays unchanged while paused, skip configuration
+  and target P+1 for the live workflow.
+- Before resuming, recheck the paused ID, owner and epoch against the reviewed
+  artifact. The upgrade authority calls `unpause(reviewedEpoch)` with that
+  **paused** epoch. Unpause increments it once. If the binding cannot be verified,
+  leave the Receiver paused. A rollback must use the newly resulting epoch.
+
+Confirm the finalized Receiver is active on the intended chain and proxy with the
+expected forwarder, ID, owner and live epoch. Match both trigger configurations
+to this binding, including `workflowEpoch` and the batch lookup URL for a shared
+artifact. Verify the worker reads the new ID and epoch before new submissions.
+Reconcile earlier executions by their original ID, epoch and execution ID.
+
 ## Before a release ships: run the drill
 
 ```sh

@@ -3,7 +3,7 @@ import { createProjectAnchorBatchRequest, createdProjectAnchorBatch, signedRevie
 import { readinessPolicyOptions } from "./resources.js";
 import { uploadCreationResult } from "./resources.js";
 import { responseMeta } from "./common.js";
-import { createCreReportRequest, creReport, creWorkspace, creDelivery } from "./cre.js";
+import { createCreReportRequest, creProjectParams, creDeliveryParams, crePublicationParams, creReport, creWorkspace, creDelivery } from "./cre.js";
 import { evidenceLedgerResponse, publicEvidenceLedger, publicEvidenceLedgerCurrent } from "./evidence-ledger.js";
 import { proposeClaimTypeRequest, claimTypeCatalogEntry, claimTypeCatalogQuery, claimTypeCatalogList } from "./resources.js";
 import { z } from "zod";
@@ -191,6 +191,11 @@ export interface RouteDefinition {
   readonly securityScheme?: "creLookupToken";
   /** Mutations require Idempotency-Key. */
   readonly mutation: boolean;
+  /** Reads bound to an existing mutation must supply the original key. */
+  readonly idempotencyKeyDescription?: string;
+  readonly notFoundDescription?: string;
+  readonly unavailableDescription?: string;
+  readonly conflictDescription?: string;
   /** Versioned resource mutations require If-Match. */
   readonly requiresIfMatch: boolean;
   readonly action: string | null;
@@ -1358,6 +1363,8 @@ export const ROUTES: readonly RouteDefinition[] = [
     method: "post",
     path: "/api/v1/projects/{projectId}/cre-reports",
     summary: "Persist a destination-bound observation of an approved public Registry version",
+    paramsSchema: creProjectParams,
+    notFoundDescription: "Project or approved publication not found.",
     operationId: "createCreReport",
     public: false,
     mutation: true,
@@ -1371,12 +1378,27 @@ export const ROUTES: readonly RouteDefinition[] = [
   {
     method: "get", path: "/api/v1/projects/{projectId}/cre-reports",
     summary: "Read CRE publication prerequisites and the latest 20 observations",
+    paramsSchema: creProjectParams,
+    notFoundDescription: "Project not found.",
     operationId: "getCreWorkspace", public: false, mutation: false, requiresIfMatch: false,
     action: "cre.report", implemented: true, serviceScope: "cre_report", responseSchema: creWorkspace,
   },
   {
+    method: "get", path: "/api/v1/projects/{projectId}/cre-reports/{sequence}/publication",
+    summary: "Check a CRE observation against its approved publication before signing",
+    idempotencyKeyDescription: "Key of the authenticated ordered observation",
+    notFoundDescription: "No matching approved snapshot, changed publication status or health, or invalidated workflow binding.",
+    unavailableDescription: "For retryable PUBLICATION_EVIDENCE_BUSY, repeat verification with the original key. For CRE_CLOCK_BEHIND, wait for the lagging clock to catch up before rechecking the same observation.",
+    conflictDescription: "CRE_OBSERVATION_EXPIRED or CRE_DESTINATION_CHANGED requires a new execution with a new key. For retryable CONCURRENT_REQUEST, repeat verification with the original key.",
+    paramsSchema: crePublicationParams,
+    operationId: "getCrePublication", public: false, mutation: false, requiresIfMatch: false,
+    action: "cre.report", implemented: true, serviceScope: "cre_report", responseSchema: creReport,
+  },
+  {
     method: "get", path: "/api/v1/projects/{projectId}/cre-reports/{reportId}/delivery",
     summary: "Compare a stored report with receiver state on the configured chain",
+    paramsSchema: creDeliveryParams,
+    notFoundDescription: "Report not found in this project.",
     operationId: "getCreDelivery", public: false, mutation: false, requiresIfMatch: false,
     action: "cre.report", implemented: true, serviceScope: "cre_report", responseSchema: creDelivery,
   },
@@ -1875,6 +1897,7 @@ export const ROUTES: readonly RouteDefinition[] = [
     method: "get",
     path: "/api/v1/public/cre-batches/{batchHash}/{receiver}",
     summary: "Read a reserved Registry batch commitment for CRE signing",
+    notFoundDescription: "No eligible Registry batch.",
     operationId: "getCreBatchCommitment",
     securityScheme: "creLookupToken",
     public: false,
