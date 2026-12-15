@@ -58,7 +58,9 @@ contract RegistryStatusReceiverAnchorTest is Test {
 
     function testConflictingRootRemainsRejectedAfterEpochRotation() public {
         _deliver(keccak256("root"));
+        receiver.pause();
         receiver.configureWorkflow(WORKFLOW, WORKFLOW_OWNER);
+        receiver.unpause(receiver.workflowEpoch());
         bytes memory conflict = _payload(keccak256("different root"));
         vm.expectRevert(abi.encodeWithSelector(RegistryStatusReceiver.AnchorCommitmentConflict.selector, BATCH));
         forwarder.deliver(receiver, _metadata(), conflict);
@@ -88,6 +90,14 @@ contract RegistryStatusReceiverAnchorTest is Test {
         vm.expectRevert(abi.encodeWithSelector(RegistryStatusReceiver.AnchorCommitmentConflict.selector, BATCH));
         forwarder.deliver(receiver, _metadata(), conflict);
         assertEq(receiver.getBatch(BATCH).root, firstRoot);
+    }
+
+    function testBatchReadReturnsOnlyCommitmentFields() public {
+        bytes32 root = keccak256("root");
+        _deliver(root);
+        (bool ok, bytes memory result) = address(receiver).staticcall(abi.encodeCall(receiver.getBatch, (BATCH)));
+        assertTrue(ok);
+        assertEq(result, abi.encode(root, keccak256("manifest"), uint32(3), uint64(block.timestamp)));
     }
 
     function testPausedReceiverKeepsExistingBatchReadable() public {

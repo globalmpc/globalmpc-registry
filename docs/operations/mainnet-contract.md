@@ -45,7 +45,10 @@ the successful preflight output and the approved owners, threshold, and modules 
 the nomination if any value differs from the approval. After acceptance, confirm the assigned
 address by reading `owner()`, `upgradeAuthority()`, or `emergencyPauser()` from the Receiver proxy.
 
-Before rollout, configure the deployment's monitoring to notify operators of Receiver ownership,
+Before rollout, subscribe to `WorkflowConfigured`, `ReportAcceptanceChanged`, `Upgraded` and
+`UpgradesPermanentlyLocked` on the Receiver proxy. Check the workflow ID, owner, epoch,
+pause state and implementation against the approved release at a finalized block.
+Configure the deployment's monitoring to notify operators of Receiver ownership,
 upgrade-authority and pauser changes and of owner, threshold, and module changes on the assigned
 Safes. Verify alert delivery in staging. On an alert, compare the new role or Safe configuration
 with the approved change and refresh the monitored addresses after an approved handoff.

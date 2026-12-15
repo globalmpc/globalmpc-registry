@@ -1,5 +1,5 @@
 import type { ActorContext } from "@mpc/db";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import type postgres from "postgres";
 import { withActor } from "@mpc/db";
@@ -21,12 +21,11 @@ import { conflict } from "../errors.js";
  * `payload` defaults to the body. Routes whose body is a stream pass what identifies it.
  */
 export function hashRequest(request: FastifyRequest, payload: unknown = request.body): string {
-  const scoped = {
-    method: request.method,
-    path: request.url.split("?")[0],
-    subjectId: request.session?.subjectId ?? null,
-    payload: payload ?? null,
-  };
+  return mutationHash(request.method, request.url.split("?")[0]!, request.session?.subjectId ?? null, payload);
+}
+
+export function mutationHash(method: string, path: string, subjectId: string | null, payload: unknown): string {
+  const scoped = { method, path, subjectId, payload: payload ?? null };
   return createHash("sha256").update(JSON.stringify(scoped)).digest("hex");
 }
 
@@ -57,15 +56,39 @@ export async function reserveIdempotency<T>(
 
   if (inserted.length > 0) return { replay: null };
 
+  const previous = await lookupIdempotency<T>(tx, key, requestHash);
+  if (!previous) throw conflict("IDEMPOTENCY_IN_FLIGHT", "The same request is in progress");
+  return previous;
+}
+
+// Legacy digests can match existing reservations only. Inserts always use the canonical digest.
+type RequestDigest = string | { readonly canonical: string; readonly legacy: readonly string[] };
+
+export function matchesRequestHash(stored: string, digest: RequestDigest): boolean {
+  const previous = Buffer.from(stored);
+  const candidates = typeof digest === "string" ? [digest] : [digest.canonical, ...digest.legacy];
+  // Evaluate every supported spelling, including when the canonical digest matches.
+  return candidates.map(candidate => {
+    const bytes = Buffer.from(candidate);
+    return bytes.length === previous.length && timingSafeEqual(previous, bytes);
+  }).includes(true);
+}
+
+/** A miss is not a reservation. Recheck under the write lock after any external read. */
+export async function lookupIdempotency<T>(
+  tx: postgres.TransactionSql,
+  key: string,
+  requestHash: RequestDigest,
+): Promise<{ readonly replay: T } | null> {
   const [previous] = await tx<{ request_hash: string; response_snapshot: T | null }[]>`
     SELECT request_hash, response_snapshot
     FROM core.idempotency_keys
     WHERE key = ${key}
   `;
 
-  if (!previous) throw conflict("IDEMPOTENCY_IN_FLIGHT", "The same request is in progress");
+  if (!previous) return null;
 
-  if (previous.request_hash !== requestHash) {
+  if (!matchesRequestHash(previous.request_hash, requestHash)) {
     throw conflict("IDEMPOTENCY_KEY_REUSE", "A different request arrived with the same key");
   }
   if (previous.response_snapshot === null) {
@@ -131,31 +154,15 @@ export async function completeIdempotency<T>(
 export async function withIdempotency<T>(
   tx: postgres.TransactionSql,
   key: string,
-  requestHash: string,
+  requestHash: RequestDigest,
   work: () => Promise<T>,
 ): Promise<T> {
-  const existing = await tx<
-    { request_hash: string; response_snapshot: T | null }[]
-  >`
-    SELECT request_hash, response_snapshot
-    FROM core.idempotency_keys
-    WHERE key = ${key}
-  `;
-
-  const previous = existing[0];
-  if (previous) {
-    if (previous.request_hash !== requestHash) {
-      throw conflict("IDEMPOTENCY_KEY_REUSE", "A different request arrived with the same key");
-    }
-    if (previous.response_snapshot !== null) {
-      return previous.response_snapshot;
-    }
-    throw conflict("IDEMPOTENCY_IN_FLIGHT", "The same request is in progress");
-  }
+  const previous = await lookupIdempotency<T>(tx, key, requestHash);
+  if (previous) return previous.replay;
 
   await tx`
     INSERT INTO core.idempotency_keys (key, request_hash)
-    VALUES (${key}, ${requestHash})
+    VALUES (${key}, ${typeof requestHash === "string" ? requestHash : requestHash.canonical})
   `;
 
   const result = await work();

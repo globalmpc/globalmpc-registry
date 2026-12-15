@@ -91,6 +91,9 @@ contract RegistryStatusReceiver is
     bytes32 private constant BATCH_REPORT_TYPE = keccak256("RegistryStatusReceiver.batch.v2");
 
     error ReceiverPaused();
+    error PauseRequired();
+    error VersionGap();
+    error RevokedVersion();
     error UnauthorizedAuthority();
     error GovernanceRolesMustBeDistinct();
     error InvalidEpoch();
@@ -232,6 +235,7 @@ contract RegistryStatusReceiver is
 
     function configureWorkflow(bytes32 workflowId, address workflowOwner) external onlyOwner {
         if (workflowId == bytes32(0) || workflowOwner == address(0)) revert InvalidConfiguration();
+        if (expectedWorkflowId != bytes32(0) && !paused) revert PauseRequired();
         _configureWorkflow(workflowId, workflowOwner);
     }
 
@@ -250,8 +254,10 @@ contract RegistryStatusReceiver is
         emit ReportAcceptanceChanged(true, workflowEpoch);
     }
 
-    function unpause() external onlyUpgradeAuthority {
+    /// @notice Resume only the configuration reviewed by the upgrade authority.
+    function unpause(uint64 reviewedEpoch) external onlyUpgradeAuthority {
         if (!paused) revert InvalidConfiguration();
+        if (reviewedEpoch != workflowEpoch) revert InvalidEpoch();
         paused = false;
         _advanceEpoch();
         emit ReportAcceptanceChanged(false, workflowEpoch);
@@ -363,9 +369,7 @@ contract RegistryStatusReceiver is
         uint32 recordCount,
         string memory schemaVersion
     ) internal {
-        _batches[batchId] = IRegistryAnchor.Batch(
-            root, manifestHash, recordCount, SafeCast.toUint64(block.timestamp), false, bytes32(0)
-        );
+        _batches[batchId] = IRegistryAnchor.Batch(root, manifestHash, recordCount, SafeCast.toUint64(block.timestamp));
         emit IRegistryAnchor.RootSubmitted(batchId, root, manifestHash, schemaVersion, recordCount, msg.sender);
     }
 
@@ -388,8 +392,11 @@ contract RegistryStatusReceiver is
             }
         }
         if (next.registryVersion < previous.registryVersion) revert VersionRollback();
-        if (next.registryVersion == previous.registryVersion && next.contentHash != previous.contentHash) {
-            revert ContentHashConflict();
+        // Zero is the uninitialized version. Widen before adding for legacy uint64.max states.
+        if (next.registryVersion > uint256(previous.registryVersion) + 1) revert VersionGap();
+        if (next.registryVersion == previous.registryVersion) {
+            if (next.contentHash != previous.contentHash) revert ContentHashConflict();
+            if (previous.status == REVOKED && next.status != REVOKED) revert RevokedVersion();
         }
         observationEpoch[next.recordId] = epoch;
         _states[next.recordId] = next;

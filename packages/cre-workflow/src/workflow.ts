@@ -11,6 +11,25 @@ const tokenPattern = /^[A-Za-z0-9._~-]+$/;
 // EVM_PB.ReceiverContractExecutionStatus.SUCCESS; the SDK root only re-exports TxStatus.
 const RECEIVER_EXECUTION_SUCCESS = 0;
 
+function retryableContention(status: number, body: string): boolean {
+  try {
+    const failure = JSON.parse(body);
+    // Match the OpenAPI ErrorEnvelope without adding a schema runtime to WASM.
+    if (!failure || typeof failure !== "object" || Array.isArray(failure)
+      || typeof failure.message !== "string" || typeof failure.correlationId !== "string"
+      || failure.retryable !== true) return false;
+    const { details } = failure;
+    if (details !== undefined && (!details || typeof details !== "object" || Array.isArray(details))) return false;
+    if (Object.keys(failure).some(key => !["code", "message", "correlationId", "retryable", "details"].includes(key))) return false;
+    return (
+      (status === 409 && failure.code === "CONCURRENT_REQUEST") ||
+      (status === 503 && failure.code === "PUBLICATION_EVIDENCE_BUSY")
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Node-mode observation. Every failure becomes a fixed message: the SDK forwards a thrown
  * message to consensus, and capability errors can carry transport detail or credentials.
@@ -39,7 +58,25 @@ export function requestRegistryReport(nodeRuntime: NodeRuntime<Config>, token: s
     // Neither the status text nor the body of a failed response is reflected anywhere.
     if (!ok(response)) throw new WorkflowError(ERRORS.request);
     if (response.body.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.responseSize);
-    return canonicalReport(validateReport(text(response), config));
+    const report = validateReport(text(response), config);
+    // Re-read the publication after persistence, including on an idempotent replay.
+    const verify = () => new cre.capabilities.HTTPClient().sendRequest(nodeRuntime, {
+      url: `${config.reportUrl}/${report.sequence}/publication`,
+      method: "GET",
+      multiHeaders: { Authorization: { values: [`Bearer ${token}`] }, "Idempotency-Key": { values: [key] } },
+      timeout: HTTP_TIMEOUT,
+      cacheSettings: { store: false },
+    }).result();
+    let publication = verify();
+    // A database conflict can be retried without issuing another observation.
+    if ((publication.statusCode === 409 || publication.statusCode === 503)
+      && publication.body.length <= MAX_REPORT_BYTES && retryableContention(publication.statusCode, text(publication))) {
+      publication = verify();
+    }
+    if (!ok(publication) || publication.body.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.request);
+    const canonical = canonicalReport(report);
+    if (canonicalReport(validateReport(text(publication), config)) !== canonical) throw new WorkflowError(ERRORS.content);
+    return canonical;
   } catch (error) {
     throw redact(error, ERRORS.request);
   }
@@ -66,6 +103,9 @@ export function onCron(runtime: Runtime<Config>, payload: CronPayload | undefine
     throw redact(error, ERRORS.consensus);
   }
   const report = validateReport(canonical, config);
+  // Publication verification and consensus consume the original observation lifetime.
+  const now = BigInt(Math.floor(runtime.now().getTime() / 1000));
+  if (now < BigInt(report.observedAt) || now >= BigInt(report.validUntil)) throw new WorkflowError(ERRORS.lifetime);
   return deliver(runtime, config, encodeReceiverReport(report, config.workflowEpoch ?? "1"));
 }
 

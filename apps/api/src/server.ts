@@ -13,6 +13,7 @@ import { registerProjectRoutes } from "./routes/projects.js";
 import { registerProjectPartyRoutes } from "./routes/project-parties.js";
 import { registerClaimDetailRoutes } from "./routes/claim-detail.js";
 import { registerEvidenceLedgerRoutes } from "./routes/evidence-ledger.js";
+import { sessionDatabase } from "./services/cre-request.js";
 import { registerCreReportRoutes } from "./routes/cre-reports.js";
 import { registerEvidenceRoutes } from "./routes/evidence.js";
 import { registerVerificationRoutes } from "./routes/verification.js";
@@ -387,8 +388,9 @@ export async function buildServer(
     const token = extractBearerToken(request.headers.authorization);
     if (!token) return;
 
+    const authSql = sessionDatabase(request, sql);
     async function authenticateService(token: string): Promise<void> {
-      const service = await resolveServiceToken(sql, token);
+      const service = await resolveServiceToken(authSql, token);
       if (!service) return;
       /**
        * A service token reaches only the routes its scopes name — D7. A route without a scope
@@ -404,7 +406,7 @@ export async function buildServer(
           requiredScope: scope,
         });
       }
-      request.session = await resolveServiceSession(sql, service);
+      request.session = await resolveServiceSession(authSql, service);
     }
 
     if (isServiceToken(token)) {
@@ -412,11 +414,11 @@ export async function buildServer(
       return;
     }
 
-    const resolved = await resolveSessionToken(sql, token);
+    const resolved = await resolveSessionToken(authSql, token);
     if (!resolved) return;
 
     if (resolved.recoveryLimited) throw unauthorized("UNAUTHENTICATED", "Sign in again");
-    const session = await resolveSession(sql, resolved);
+    const session = await resolveSession(authSql, resolved);
     request.session = session;
   });
 

@@ -191,6 +191,11 @@ export interface RouteDefinition {
   readonly securityScheme?: "creLookupToken";
   /** Mutations require Idempotency-Key. */
   readonly mutation: boolean;
+  /** Reads bound to an existing mutation must supply the original key. */
+  readonly idempotencyKeyDescription?: string;
+  readonly notFoundDescription?: string;
+  readonly unavailableDescription?: string;
+  readonly conflictDescription?: string;
   /** Versioned resource mutations require If-Match. */
   readonly requiresIfMatch: boolean;
   readonly action: string | null;
@@ -1373,6 +1378,16 @@ export const ROUTES: readonly RouteDefinition[] = [
     summary: "Read CRE publication prerequisites and the latest 20 observations",
     operationId: "getCreWorkspace", public: false, mutation: false, requiresIfMatch: false,
     action: "cre.report", implemented: true, serviceScope: "cre_report", responseSchema: creWorkspace,
+  },
+  {
+    method: "get", path: "/api/v1/projects/{projectId}/cre-reports/{sequence}/publication",
+    summary: "Check a CRE observation against its approved publication before signing",
+    idempotencyKeyDescription: "Key of the authenticated ordered observation",
+    notFoundDescription: "No matching approved snapshot, changed publication status or health, or invalidated workflow binding.",
+    unavailableDescription: "For retryable PUBLICATION_EVIDENCE_BUSY, repeat verification with the original key. Other destination or publication failures require checking the error code.",
+    conflictDescription: "CRE_OBSERVATION_EXPIRED or CRE_DESTINATION_CHANGED requires a new execution with a new key. For retryable CONCURRENT_REQUEST, repeat verification with the original key.",
+    operationId: "getCrePublication", public: false, mutation: false, requiresIfMatch: false,
+    action: "cre.report", implemented: true, serviceScope: "cre_report", responseSchema: creReport,
   },
   {
     method: "get", path: "/api/v1/projects/{projectId}/cre-reports/{reportId}/delivery",
