@@ -1,7 +1,7 @@
 # Registry contract upgrade design
 
 Fresh deployments use one RegistryStatusReceiver proxy for status and batch commitments. Existing
-deployments remain historical. The Receiver preserves the batch read ABI. While upgrades are enabled,
+deployments remain historical. While upgrades are enabled,
 the upgrade authority can replace commitment logic. A permanent upgrade lock removes that authority
 after audit fixes and re-verification.
 
@@ -9,8 +9,8 @@ after audit fixes and re-verification.
 | --- | --- | --- | --- |
 | Anchor batch ID | Proxy storage, first successful submission under the reviewed implementation | Batch ID, root, manifest hash, count, timestamp | Exact duplicates are idempotent. Storage preservation is required for every approved upgrade |
 | Batch and report writes | Configured CRE workflow and emergency pause authority | Existing batches and observations under the same proxy | Pause blocks writes. Status and commitment reads remain available |
-| Receiver workflow | Registered workflow identity and signed epoch | Forwarder, workflow identity, chain, proxy, epoch | Pause or an old epoch prevents a positive live result |
-| Receiver record | Authorized Registry workflow, latest accepted report per epoch | Record ID, sequence, version, hash, observation and deadline | A fresh epoch resets sequence ordering. Version rollback and same-version hash conflicts are rejected across epochs |
+| Receiver workflow | Registered workflow identity and signed epoch | Forwarder, workflow identity, chain, proxy, epoch | Only first registration can occur while live. Rebinding requires pause. Each pause, binding and resume advances the epoch |
+| Receiver record | Authorized Registry workflow, latest accepted report per epoch | Record ID, sequence, version, hash, observation and deadline | A fresh epoch resets sequence ordering only. Start at v1, then refresh the same version and hash or advance by one. Revocation is terminal for that version across epochs |
 | Proxy implementation | Assigned upgrade authority during rollout | Reviewed code and compatible storage | One-way upgrade lock preserves ordinary operations |
 | Safe deployment configuration | Deployment and role-transfer operators | Approved Safe addresses, signer thresholds and module configuration | Verify each Safe off-chain using the [deployment checklist](../../contracts/README.md#cre-receiver) |
 
@@ -77,9 +77,24 @@ configuration changes.
 | Upgrade authority | The stored upgrade authority address | Role separation is enforced on nomination and acceptance when enabled | Verify the nominee Safe configuration off-chain before assigning the role |
 
 
+Deploy the updated anchor worker and update external readers before upgrading the proxy.
+`getBatch(bytes32)` now returns four fields in order, `root`, `manifestHash`, `recordCount`
+and `submittedAt`. Their storage offsets are unchanged. The worker also reads the previous
+six-word result. Old six-field decoders cannot read the shorter result.
+
+Upgrade the API before enabling ordered delivery. Verify that its CRE RPC serves the
+destination chain and that every missing version has an approved publication. Existing
+proxies continue from their stored versions. A replacement starts at v1. On each cron
+execution, check the publication again before signing and retry undelivered versions
+from Receiver state. Keep historical versions in review or revoked during catch-up.
+A gap or conflicting hash requires investigation before continuing.
+
 Pause the Receiver before changing its workflow binding. Deploy and verify the CRE artifact with
-the epoch that will result from configuration and unpause (both increment it). Unpause only after
-the configured workflow ID and artifact are ready. For an exhausted batch, correlate the worker's
+the epoch that will result from configuration and unpause (both increment it). Verify the paused binding and epoch
+at the same finalized block before any Safe signature. Record the chain, proxy, block number,
+block hash, paused flag, workflow ID, owner and epoch with the proposal. Defer signing if
+finality cannot be verified. Encode that epoch into the approved `unpause(uint64)` transaction.
+If it changes, review the new binding and artifact before approving another transaction. For an exhausted batch, correlate the worker's
 acknowledgement by workflow ID, epoch and execution ID with CRE execution status. Gateway
 acknowledgement alone cannot distinguish workflow rejection from later delivery failure. The worker
 reconciles pending submissions during the delivery window even while the Receiver is paused.

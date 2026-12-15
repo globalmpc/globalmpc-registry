@@ -191,6 +191,8 @@ export interface RouteDefinition {
   readonly securityScheme?: "creLookupToken";
   /** Mutations require Idempotency-Key. */
   readonly mutation: boolean;
+  /** Reads bound to an existing mutation must supply the original key. */
+  readonly idempotencyKeyDescription?: string;
   /** Versioned resource mutations require If-Match. */
   readonly requiresIfMatch: boolean;
   readonly action: string | null;
@@ -1373,6 +1375,13 @@ export const ROUTES: readonly RouteDefinition[] = [
     summary: "Read CRE publication prerequisites and the latest 20 observations",
     operationId: "getCreWorkspace", public: false, mutation: false, requiresIfMatch: false,
     action: "cre.report", implemented: true, serviceScope: "cre_report", responseSchema: creWorkspace,
+  },
+  {
+    method: "get", path: "/api/v1/projects/{projectId}/cre-reports/{sequence}/publication",
+    summary: "Check a CRE observation against its approved publication before signing",
+    idempotencyKeyDescription: "Key of the authenticated ordered observation",
+    operationId: "getCrePublication", public: false, mutation: false, requiresIfMatch: false,
+    action: "cre.report", implemented: true, serviceScope: "cre_report", responseSchema: creReport,
   },
   {
     method: "get", path: "/api/v1/projects/{projectId}/cre-reports/{reportId}/delivery",

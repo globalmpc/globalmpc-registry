@@ -22,16 +22,48 @@ of inventing a status. No role or publication bypass is installed. CRE cannot cr
 expert reviews or approve a publication.
 
 1. Validate the configuration (again, in the handler) and the scheduled trigger time.
-2. Derive one idempotency key from the **scheduled trigger time**, the configured record and
-   domain, and the complete request body (including TTL). The workflow never reads a clock.
+2. Derive one idempotency key from the **scheduled trigger time**, the configured record,
+   destination, epoch and TTL. The key is independent of the current time.
 3. Fetch `REGISTRY_BEARER_TOKEN` (a Registry service token, scope `cre_report`) in DON mode. A
    missing or malformed secret stops the run before any HTTP call.
-4. In node mode, `POST` the report request with a 10-second timeout and caching off, validate
-   the response strictly, and return canonical JSON.
-5. Reach exact (identical) consensus on that canonical JSON, validate it again, ABI-encode it
-   and only then request a signed report.
+4. In node mode, `POST` with `ordered: true` and the configured `workflowEpoch`, then `GET` the same URL with
+   `/{sequence}/publication` appended. The API checks the stored observation against
+   the approved project version, hash and publication status. Both requests use the
+   same token and `Idempotency-Key`, a 10-second timeout and no cache. The API checks
+   the ordered POST snapshot and subject before returning the publication. Require identical validated reports.
+5. Reach exact consensus on the canonical JSON and validate it again. Require the DON
+   clock to satisfy `observedAt <= now < validUntil`. Only then encode the observation and request a signature.
 6. Write the report to the receiver. Success requires `TX_STATUS_SUCCESS`, a successful
    receiver execution and a 32-byte transaction hash.
+
+Deploy the API first. Configure its CRE chain RPC and verify the new workflow before
+enabling sequential enforcement on the Receiver. Pause during rotation and use the
+post-resume epoch. The cron handler advances at most one publication per execution.
+It checks the destination version and hash against the approved publication before advancing. A lost delivery is retried from
+chain state on the next tick. Empty destinations start at v1. Missing versions or RPC
+failures stop progress. Revocation takes precedence over supersession. Other historical versions require review.
+The manual workspace can still generate a latest-only observation without a chain read.
+The verification request shares the Registry trust boundary and does not protect against
+a compromised Registry. HTTP-triggered batch delivery is unchanged.
+
+Before saving and again before signing, the API reads the Receiver state, pause flag,
+epoch activation time, workflow ID and owner, both epochs and the maximum report lifetime at one
+block per request. A paused Receiver, mismatched workflow epoch or observation before
+activation blocks delivery. Both workflow fields must be nonzero. After RPC returns,
+the API rechecks publication status, live evidence health, expiry and the approved hash at
+the live Receiver version. Historical versions retain their fixed status. A retry returns
+the original snapshot, but a changed status or expired observation blocks signing until
+a new execution obtains a fresh report. The RPC must support EIP-1898. The API pins each
+`eth_call` to the selected hash with `requireCanonical: true` and checks the hash again
+after the calls. An unsupported provider blocks ordered delivery. Concurrent nodes queue
+per project during database verification only. No database lock spans RPC calls. RPC calls share a six-second deadline per request.
+Choose a TTL within the Receiver limit even on the first delivery. The validity deadline
+must exceed both the Registry clock and the selected block timestamp at issuance and
+verification. The DON also checks its own clock before signing. A new sequence exceeds
+both the stored project sequence and the on-chain sequence in the active epoch. Older
+epochs retain version, hash and revocation constraints. An external sequence above
+2^63−1 that exceeds local history requires reconciliation to preserve uint64 headroom.
+A restored database must reconcile any same-version revocation mismatch before delivery.
 
 The Registry report API owns the durable sequence and observation clock. Health and
 `observedAt` share one post-lock evaluation clock; `validUntil` is derived from that time.
@@ -129,7 +161,7 @@ full CLI simulation is not verified.
 
 Request: `POST /api/v1/projects/:projectId/cre-reports`, Bearer authentication,
 `Content-Type: application/json`, `Idempotency-Key` header, JSON body
-`{publicKey, chainId, receiver, ttlSeconds}` with a lowercase receiver.
+`{publicKey, chainId, receiver, ttlSeconds, workflowEpoch, ordered: true}` with a lowercase receiver.
 
 The response must contain exactly these nine fields (at most 16 KiB). Unsigned integers are
 decimal strings except `status`, a JSON integer:
@@ -158,14 +190,16 @@ before signing. The Receiver accepts status observations and batch commitments i
 
 ### Idempotency key
 
-`cre-<keccak256(json)>-report`, where `json` is the array
+`cre-ordered-v2-<keccak256(json)>-report` identifies an ordered request. The digest uses
 `[reportUrl, publicKey, chainId, lowercaseReceiver, ttlSeconds, "<seconds>", nanos]`
-serialised with **Go `encoding/json` escaping** (`<`, `>`, `&`, U+2028 and U+2029 written as
-`\u00xx`/`\u2028`/`\u2029`). Replicating Go keeps the key space identical to the previous
-workflow, so a scheduled run retried across the migration reuses the same Registry
-reservation instead of creating a second report. `test/golden.test.ts` pins vectors captured
-from the Go workflow. Strings containing lone UTF-16 surrogates have no UTF-8 form and are
-rejected in the configuration rather than hashed differently from the API.
+with Go JSON escaping. Epochs above 1 append the epoch string to that array.
+The API scopes ordered reservations to the authenticated subject and ordered operation.
+Manual requests and other subjects cannot reserve those keys. Keep the workflow subject
+stable for retries. The prefix separates ordered requests from legacy `cre-<digest>-report` reservations.
+Finish or stop legacy executions before switching artifacts. Retrying a legacy tick with
+the new workflow creates a separate observation. Retries within the ordered workflow
+reuse the committed observation without a new RPC call. The golden tests verify the
+digest and the distinct prefixes.
 
 ## Changes from the Go workflow
 
@@ -214,4 +248,13 @@ Open a project, then **CRE**. The workspace reads the API's configured CRE chain
 
 **Download workflow configuration** saves `config.dev.json` without credentials. It uses the current site origin; verify that the CRE executor can reach that endpoint before using it. The existing internal dev ALB is not automatically exposed by this change. Keep `REGISTRY_BEARER_TOKEN` in CRE secret storage. The `dev` target in `project.yaml` selects BSC Testnet RPC; `workflow.yaml` selects `config.dev.json`. `config.dev.example.json` contains placeholders and cannot be used as-is.
 
-Before live execution, confirm CRE platform EVM capability and forwarder support on97, deploy the receiver with the real forwarder/workflow identity, provision a scoped service credential, and make the report API reachable to that executor. The chain-selectors registry alone is not evidence of capability availability. Receiver addresses and deployment evidence are recorded in [the contract deployment record](../../docs/operations/cre-receiver-deployment.json). API reachability and live CRE execution must be verified separately.
+For BSC Testnet (97), use the [current Receiver record](../../docs/operations/cre-receiver-deployment.json)
+to check the proxy and binding. Read the live epoch from the proxy. The HTTP batch workflow
+can keep its existing binding across an implementation-only upgrade when its report
+format and destination are unchanged. Confirm a finalized delivery separately.
+
+Before enabling scheduled status reports, verify Forwarder support, API reachability,
+the scoped service credential and the ordered publication check. The Receiver accepts
+one workflow identity at a time. To retain batch delivery, configure both triggers on
+the same workflow and [rotate the binding](../../docs/operations/contract-upgrade-design.md).
+Verify the batch and status paths separately after the rotation.

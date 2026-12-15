@@ -21,12 +21,11 @@ import { conflict } from "../errors.js";
  * `payload` defaults to the body. Routes whose body is a stream pass what identifies it.
  */
 export function hashRequest(request: FastifyRequest, payload: unknown = request.body): string {
-  const scoped = {
-    method: request.method,
-    path: request.url.split("?")[0],
-    subjectId: request.session?.subjectId ?? null,
-    payload: payload ?? null,
-  };
+  return mutationHash(request.method, request.url.split("?")[0]!, request.session?.subjectId ?? null, payload);
+}
+
+export function mutationHash(method: string, path: string, subjectId: string | null, payload: unknown): string {
+  const scoped = { method, path, subjectId, payload: payload ?? null };
   return createHash("sha256").update(JSON.stringify(scoped)).digest("hex");
 }
 
@@ -57,13 +56,24 @@ export async function reserveIdempotency<T>(
 
   if (inserted.length > 0) return { replay: null };
 
+  const previous = await lookupIdempotency<T>(tx, key, requestHash);
+  if (!previous) throw conflict("IDEMPOTENCY_IN_FLIGHT", "The same request is in progress");
+  return previous;
+}
+
+/** A miss is not a reservation. Recheck under the write lock after any external read. */
+export async function lookupIdempotency<T>(
+  tx: postgres.TransactionSql,
+  key: string,
+  requestHash: string,
+): Promise<{ readonly replay: T } | null> {
   const [previous] = await tx<{ request_hash: string; response_snapshot: T | null }[]>`
     SELECT request_hash, response_snapshot
     FROM core.idempotency_keys
     WHERE key = ${key}
   `;
 
-  if (!previous) throw conflict("IDEMPOTENCY_IN_FLIGHT", "The same request is in progress");
+  if (!previous) return null;
 
   if (previous.request_hash !== requestHash) {
     throw conflict("IDEMPOTENCY_KEY_REUSE", "A different request arrived with the same key");
@@ -134,24 +144,8 @@ export async function withIdempotency<T>(
   requestHash: string,
   work: () => Promise<T>,
 ): Promise<T> {
-  const existing = await tx<
-    { request_hash: string; response_snapshot: T | null }[]
-  >`
-    SELECT request_hash, response_snapshot
-    FROM core.idempotency_keys
-    WHERE key = ${key}
-  `;
-
-  const previous = existing[0];
-  if (previous) {
-    if (previous.request_hash !== requestHash) {
-      throw conflict("IDEMPOTENCY_KEY_REUSE", "A different request arrived with the same key");
-    }
-    if (previous.response_snapshot !== null) {
-      return previous.response_snapshot;
-    }
-    throw conflict("IDEMPOTENCY_IN_FLIGHT", "The same request is in progress");
-  }
+  const previous = await lookupIdempotency<T>(tx, key, requestHash);
+  if (previous) return previous.replay;
 
   await tx`
     INSERT INTO core.idempotency_keys (key, request_hash)

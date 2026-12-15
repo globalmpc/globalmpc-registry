@@ -39,7 +39,19 @@ export function requestRegistryReport(nodeRuntime: NodeRuntime<Config>, token: s
     // Neither the status text nor the body of a failed response is reflected anywhere.
     if (!ok(response)) throw new WorkflowError(ERRORS.request);
     if (response.body.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.responseSize);
-    return canonicalReport(validateReport(text(response), config));
+    const report = validateReport(text(response), config);
+    // Re-read the publication after persistence, including on an idempotent replay.
+    const publication = new cre.capabilities.HTTPClient().sendRequest(nodeRuntime, {
+      url: `${config.reportUrl}/${report.sequence}/publication`,
+      method: "GET",
+      multiHeaders: { Authorization: { values: [`Bearer ${token}`] }, "Idempotency-Key": { values: [key] } },
+      timeout: HTTP_TIMEOUT,
+      cacheSettings: { store: false },
+    }).result();
+    if (!ok(publication) || publication.body.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.request);
+    const canonical = canonicalReport(report);
+    if (canonicalReport(validateReport(text(publication), config)) !== canonical) throw new WorkflowError(ERRORS.content);
+    return canonical;
   } catch (error) {
     throw redact(error, ERRORS.request);
   }
@@ -66,6 +78,9 @@ export function onCron(runtime: Runtime<Config>, payload: CronPayload | undefine
     throw redact(error, ERRORS.consensus);
   }
   const report = validateReport(canonical, config);
+  // Publication verification and consensus consume the original observation lifetime.
+  const now = BigInt(Math.floor(runtime.now().getTime() / 1000));
+  if (now < BigInt(report.observedAt) || now >= BigInt(report.validUntil)) throw new WorkflowError(ERRORS.lifetime);
   return deliver(runtime, config, encodeReceiverReport(report, config.workflowEpoch ?? "1"));
 }
 

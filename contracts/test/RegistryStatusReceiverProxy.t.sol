@@ -38,6 +38,37 @@ contract LegacyStatusReceiver is OwnableUpgradeable, UUPSUpgradeable {
     function _authorizeUpgrade(address) internal override onlyOwner {}
 }
 
+// Independent copy of the proxy slots through the original six-field batch mapping.
+contract LegacyBatchReceiver is LegacyStatusReceiver {
+    uint64 public workflowEpoch;
+    address public upgradeAuthority;
+    address public emergencyPauser;
+    bool public paused;
+    bool public upgradesLocked;
+    mapping(bytes32 => uint64) public observationEpoch;
+    uint64 public epochActivatedAt;
+
+    struct Batch {
+        bytes32 root;
+        bytes32 manifestHash;
+        uint32 recordCount;
+        uint64 submittedAt;
+        bool revoked;
+        bytes32 supersededBy;
+    }
+
+    mapping(bytes32 => Batch) private batches;
+    mapping(bytes32 => uint32) private schemaVersions;
+
+    function storeBatch(RegistryStatusReceiver.AnchorCommitment calldata batch, uint64 timestamp) external onlyOwner {
+        workflowEpoch = 1;
+        upgradeAuthority = msg.sender;
+        emergencyPauser = msg.sender;
+        batches[batch.batchId] = Batch(batch.root, batch.manifestHash, batch.recordCount, timestamp, false, bytes32(0));
+        schemaVersions[batch.batchId] = batch.schemaVersion;
+    }
+}
+
 contract RegistryStatusReceiverProxyTest is Test {
     RegistryStatusReceiver private implementation;
     RegistryStatusReceiver private receiver;
@@ -191,12 +222,35 @@ contract RegistryStatusReceiverProxyTest is Test {
         assertEq(RegistryStatusReceiverNext(address(receiver)).implementationVersion(), 2);
     }
 
+    function testResumeRequiresTheReviewedEpoch() public {
+        receiver.configureWorkflow(WORKFLOW, WORKFLOW_OWNER);
+        receiver.pause();
+        receiver.configureWorkflow(bytes32(uint256(2)), WORKFLOW_OWNER);
+        uint64 reviewedEpoch = receiver.workflowEpoch();
+        receiver.configureWorkflow(bytes32(uint256(3)), WORKFLOW_OWNER);
+        vm.expectRevert(RegistryStatusReceiver.InvalidEpoch.selector);
+        receiver.unpause(reviewedEpoch);
+        assertTrue(receiver.paused());
+        uint64 current = receiver.workflowEpoch();
+        vm.prank(address(0xBAD));
+        vm.expectRevert(RegistryStatusReceiver.UnauthorizedAuthority.selector);
+        receiver.unpause(current);
+        receiver.unpause(current);
+        assertFalse(receiver.paused());
+        assertEq(receiver.workflowEpoch(), current + 1);
+    }
+
     function testWorkflowRotationRetainsHistoryAndRejectsPreviousIdentity() public {
         receiver.configureWorkflow(WORKFLOW, WORKFLOW_OWNER);
         forwarder.deliver(
             receiver, metadata(WORKFLOW, WORKFLOW_OWNER), abi.encode(report(address(receiver), 1), uint64(1))
         );
+        vm.expectRevert(RegistryStatusReceiver.PauseRequired.selector);
         receiver.configureWorkflow(bytes32(uint256(2)), address(0xA11CE));
+        receiver.pause();
+        receiver.configureWorkflow(bytes32(uint256(2)), address(0xA11CE));
+        receiver.unpause(receiver.workflowEpoch());
+        assertEq(receiver.workflowEpoch(), 4);
         vm.expectRevert(RegistryStatusReceiver.UnauthorizedWorkflow.selector);
         forwarder.deliver(
             receiver, metadata(WORKFLOW, WORKFLOW_OWNER), abi.encode(report(address(receiver), 2), uint64(1))
@@ -206,7 +260,7 @@ contract RegistryStatusReceiverProxyTest is Test {
         forwarder.deliver(
             receiver,
             metadata(bytes32(uint256(2)), address(0xA11CE)),
-            abi.encode(report(address(receiver), 1), uint64(2))
+            abi.encode(report(address(receiver), 1), uint64(4))
         );
     }
 
@@ -222,7 +276,7 @@ contract RegistryStatusReceiverProxyTest is Test {
         forwarder.deliver(
             receiver, metadata(WORKFLOW, WORKFLOW_OWNER), abi.encode(report(address(receiver), 100), uint64(1))
         );
-        receiver.unpause();
+        receiver.unpause(receiver.workflowEpoch());
         assertFalse(receiver.isCurrent(RECORD));
         vm.expectRevert(RegistryStatusReceiver.InvalidEpoch.selector);
         forwarder.deliver(
@@ -245,28 +299,76 @@ contract RegistryStatusReceiverProxyTest is Test {
     function testEpochRotationResetsSequenceButPreservesVersionAndHash() public {
         receiver.configureWorkflow(WORKFLOW, WORKFLOW_OWNER);
         RegistryStatusReceiver.Report memory current = report(address(receiver), 99);
+        forwarder.deliver(
+            receiver, metadata(WORKFLOW, WORKFLOW_OWNER), abi.encode(report(address(receiver), 1), uint64(1))
+        );
         current.registryVersion = 2;
         bytes memory identity = metadata(WORKFLOW, WORKFLOW_OWNER);
         forwarder.deliver(receiver, identity, abi.encode(current, uint64(1)));
+        receiver.pause();
         receiver.configureWorkflow(WORKFLOW, WORKFLOW_OWNER);
+        receiver.unpause(receiver.workflowEpoch());
 
         RegistryStatusReceiver.Report memory next = current;
         bytes32 originalHash = current.contentHash;
         next.sequence = 1;
         next.registryVersion = 1;
         vm.expectRevert(RegistryStatusReceiver.VersionRollback.selector);
-        forwarder.deliver(receiver, identity, abi.encode(next, uint64(2)));
+        forwarder.deliver(receiver, identity, abi.encode(next, uint64(4)));
 
         next.registryVersion = 2;
         next.contentHash = keccak256("mutated content");
         vm.expectRevert(RegistryStatusReceiver.ContentHashConflict.selector);
-        forwarder.deliver(receiver, identity, abi.encode(next, uint64(2)));
+        forwarder.deliver(receiver, identity, abi.encode(next, uint64(4)));
         assertFalse(receiver.isCurrent(RECORD));
 
         next.contentHash = originalHash;
-        forwarder.deliver(receiver, identity, abi.encode(next, uint64(2)));
+        forwarder.deliver(receiver, identity, abi.encode(next, uint64(4)));
         assertTrue(receiver.isCurrent(RECORD));
         assertEq(receiver.getState(RECORD).sequence, 1);
+    }
+
+    function testUpgradePreservesSixFieldBatchAndSchema() public {
+        LegacyBatchReceiver legacy = LegacyBatchReceiver(
+            address(
+                new ERC1967Proxy(
+                    address(new LegacyBatchReceiver()),
+                    abi.encodeCall(LegacyStatusReceiver.initialize, (address(forwarder), WORKFLOW, WORKFLOW_OWNER))
+                )
+            )
+        );
+        RegistryStatusReceiver.AnchorCommitment memory batch = RegistryStatusReceiver.AnchorCommitment(
+            keccak256("batch"), keccak256("root"), keccak256("manifest"), 17, 5
+        );
+        legacy.storeBatch(batch, 1_700_000_000);
+        legacy.upgradeToAndCall(address(implementation), "");
+        RegistryStatusReceiver migrated = RegistryStatusReceiver(address(legacy));
+        bytes memory expected = abi.encode(batch.root, batch.manifestHash, batch.recordCount, uint64(1_700_000_000));
+        assertEq(abi.encode(migrated.getBatch(batch.batchId)), expected);
+        bytes memory identity = metadata(WORKFLOW, WORKFLOW_OWNER);
+        forwarder.deliver(migrated, identity, batchPayload(migrated, batch));
+        assertEq(abi.encode(migrated.getBatch(batch.batchId)), expected);
+        batch.schemaVersion++;
+        bytes memory conflict = batchPayload(migrated, batch);
+        vm.expectRevert(abi.encodeWithSelector(RegistryStatusReceiver.AnchorCommitmentConflict.selector, batch.batchId));
+        forwarder.deliver(migrated, identity, conflict);
+        assertEq(abi.encode(migrated.getBatch(batch.batchId)), expected);
+    }
+
+    function batchPayload(RegistryStatusReceiver target, RegistryStatusReceiver.AnchorCommitment memory batch)
+        private
+        view
+        returns (bytes memory)
+    {
+        return abi.encode(
+            keccak256("RegistryStatusReceiver.batch.v2"),
+            block.chainid,
+            address(target),
+            uint64(1),
+            uint64(block.timestamp),
+            uint64(block.timestamp + 300),
+            batch
+        );
     }
 
     function testLegacyUpgradePreservesHistoryAndAllowsGovernanceMigration() public {
@@ -303,8 +405,9 @@ contract RegistryStatusReceiverProxyTest is Test {
 
         vm.prank(pauser);
         migrated.pause();
+        uint64 reviewedEpoch = migrated.workflowEpoch();
         vm.prank(successor);
-        migrated.unpause();
+        migrated.unpause(reviewedEpoch);
         assertFalse(migrated.paused());
     }
 

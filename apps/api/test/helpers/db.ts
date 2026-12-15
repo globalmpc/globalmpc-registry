@@ -385,7 +385,7 @@ let templateReady: Promise<string> | null = null;
 
 /** The template the project's global setup migrated, or one this process migrates itself. */
 function templateFor(admin: postgres.Sql, base: URL): Promise<string> {
-  const provided = inject("apiTemplate");
+  const provided = process.env["VITEST"] ? inject("apiTemplate") : undefined;
   if (provided) return Promise.resolve(provided);
   // Run outside the root configuration (no global setup): migrate it here, once per process.
   templateReady ??= prepareTemplate(admin, base);
