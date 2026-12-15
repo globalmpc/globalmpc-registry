@@ -36,7 +36,7 @@ can be published. A public Explorer lets readers inspect published records and t
 |---|---|---|
 | BNB Smart Chain Mainnet | RegistryStatusReceiver | Deployment pending |
 | BSC Testnet (97) | Active RegistryStatusReceiver proxy | [`0x196775748613982cad018053fD7c73cc421a6911`](https://testnet.bscscan.com/address/0x196775748613982cad018053fD7c73cc421a6911) |
-| BSC Testnet (97) | Active RegistryStatusReceiver implementation | [`0x545bba90cc112b9b7984dc296c4d7a2915e75985`](https://testnet.bscscan.com/address/0x545bba90cc112b9b7984dc296c4d7a2915e75985) |
+| BSC Testnet (97) | Active RegistryStatusReceiver implementation | [`0xf214B75289009765Dab9BB193Bb4Ad6237a67753`](https://testnet.bscscan.com/address/0xf214B75289009765Dab9BB193Bb4Ad6237a67753) |
 
 Configure BSC testnet clients with the Receiver proxy address. Historical proofs retain the
 chain ID and contract address that committed them.
@@ -123,7 +123,7 @@ verify the underlying mining asset or confer ownership or regulatory approval.
 
 ## Run Locally
 
-Requires Node.js 26.12.1+ (the 26 line the images and CI run); pnpm 10.33.0, Foundry 1.8.5 and Docker Compose. Docker images (Alpine) and CI use Node.js 26.14.0, which includes the October 2026 eMudhra CA security fix (26.12.1).
+Requires Node.js 26.12.1+ (the 26 line the images and CI run); pnpm 10.33.0, Foundry 1.8.5 and Docker Compose. Docker images (Alpine) and CI use Node.js 26.15.0, which includes the October 2026 eMudhra CA security fix (26.12.1).
 
 ```bash
 pnpm install --frozen-lockfile

@@ -16,21 +16,16 @@ import { ROUTES } from "./routes.js";
  * on drift (`pnpm check:openapi`).
  */
 
-function schemaFor(schema: z.ZodType, name: string, io: "input" | "output" = "output"): unknown {
-  // Requests describe accepted input; responses describe the validated output shape.
-  const { $schema, ...converted } = z.toJSONSchema(schema, { target: "draft-2020-12", io });
-  return { $ref: `#/definitions/${name}`, definitions: { [name]: converted }, $schema };
+const schemas: Record<string, unknown> = {};
+
+// Shared response schemas must resolve from the document root, including across operations.
+function schemaFor(schema: z.ZodType, name: string, io: "input" | "output" = "output") {
+  schemas[name] ??= z.toJSONSchema(schema, { target: "draft-2020-12", io });
+  return { $ref: `#/components/schemas/${name}` };
 }
 
-/** Properties of an object schema, unwrapped from the named `definitions` wrapper. */
-function objectProperties(
-  schema: z.ZodType,
-  name: string,
-): { readonly properties?: Record<string, unknown>; readonly required?: readonly string[] } {
-  // Named schemas are wrapped under `definitions`.
-  // Parameters need the inner object, so unwrap one level.
-  const wrapper = schemaFor(schema, name, "input") as { readonly definitions?: Record<string, unknown> };
-  return (wrapper.definitions?.[name] ?? {}) as {
+function objectProperties(schema: z.ZodType) {
+  return z.toJSONSchema(schema, { target: "draft-2020-12", io: "input" }) as {
     readonly properties?: Record<string, unknown>;
     readonly required?: readonly string[];
   };
@@ -39,10 +34,9 @@ function objectProperties(
 function pathParameters(
   routePath: string,
   paramsSchema: z.ZodType | undefined,
-  operationId: string,
 ): unknown[] {
   const declared = paramsSchema
-    ? (objectProperties(paramsSchema, `${operationId}Params`).properties ?? {})
+    ? (objectProperties(paramsSchema).properties ?? {})
     : {};
   const matches = routePath.match(/\{([^}]+)\}/g) ?? [];
   return matches.map((match) => {
@@ -60,23 +54,23 @@ const paths: Record<string, Record<string, unknown>> = {};
 
 for (const route of ROUTES) {
   const parameters: unknown[] = [
-    ...pathParameters(route.path, route.paramsSchema, route.operationId),
+    ...pathParameters(route.path, route.paramsSchema),
   ];
 
-  if (route.mutation) {
+  if (route.mutation || route.idempotencyKeyDescription !== undefined) {
     parameters.push({
       name: "Idempotency-Key",
       in: "header",
       required: true,
       schema: { type: "string", minLength: 16 },
-      description: "Prevents duplicate execution when a mutation is retried (07 §7.1)",
+      description: route.idempotencyKeyDescription ?? "Prevents duplicate execution when a mutation is retried (07 §7.1)",
     });
   }
 
   // Expand the query string contract into OpenAPI parameters. The server rejects
   // parameters not listed here, so absence from the list means "cannot be sent".
   if (route.querySchema !== undefined) {
-    const jsonSchema = objectProperties(route.querySchema, `${route.operationId}Query`);
+    const jsonSchema = objectProperties(route.querySchema);
     for (const [name, schema] of Object.entries(jsonSchema.properties ?? {})) {
       parameters.push({
         name,
@@ -119,7 +113,7 @@ for (const route of ROUTES) {
       "401": errorResponse("Authentication required"),
       "403": errorResponse("Forbidden — returns the required role and the access request path"),
       "409": errorResponse(
-        "resourceVersion conflict, idempotency key reuse, or CONCURRENT_REQUEST (another request changed the same data; retryable)",
+        route.conflictDescription ?? "resourceVersion conflict, idempotency key reuse, or CONCURRENT_REQUEST (another request changed the same data; retryable)",
       ),
       // Only where a body is sent: the server refuses an oversized body before the route runs,
       // so the caller has to send less. Distinct from 422 UPLOAD_TOO_LARGE, which is the upload
@@ -197,6 +191,7 @@ const document = {
     { name: "workspace", description: "Authenticated workspace. The server makes the final authorization decision." },
   ],
   components: {
+    schemas,
     securitySchemes: {
       creLookupToken: {
         type: "http",

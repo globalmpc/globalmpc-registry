@@ -10,10 +10,20 @@ The [mainnet readiness notes](../docs/operations/mainnet-contract.md) cover rele
 | --- | --- |
 | Chain | BSC Testnet (97) |
 | Receiver proxy | [`0x196775748613982cad018053fD7c73cc421a6911`](https://testnet.bscscan.com/address/0x196775748613982cad018053fD7c73cc421a6911) |
-| Current implementation | [`0x545bba90cc112b9b7984dc296c4d7a2915e75985`](https://testnet.bscscan.com/address/0x545bba90cc112b9b7984dc296c4d7a2915e75985) |
-| Upgrade | [BSC Testnet upgrade transaction](https://testnet.bscscan.com/tx/0xd97e25d3f72bdb4477a09b7f6e880ea081caae1298c791895a5f243ebc543930) |
+| Current implementation | [`0xf214B75289009765Dab9BB193Bb4Ad6237a67753`](https://testnet.bscscan.com/address/0xf214B75289009765Dab9BB193Bb4Ad6237a67753) |
+| Implementation deployment | [BSC Testnet transaction](https://testnet.bscscan.com/tx/0x0032ac46bf18f6ca9fd01c904cf69f33a47db09532ce9a7edaab9df21889da82) |
+| Upgrade | [BSC Testnet upgrade transaction](https://testnet.bscscan.com/tx/0x3bb5c953ce34f5106c5d06d2af8a58b22538de5002d92cdcf961d0f78decbe91) |
 | Batch workflow | `registry-batches-auth-dev` |
 | Workflow epoch | `4` as of the [workflow binding transaction](https://testnet.bscscan.com/tx/0x8b8bfccff1fc65cae1d2d2d52a50e7585ddb878244af89ed14e11c2bfb39236f) |
+
+The 14 December 2026 UUPS upgrade preserved the proxy, governance addresses, Forwarder,
+workflow binding, epoch and 3,600-second TTL. The [deployment record](../docs/operations/cre-receiver-deployment.json)
+contains the source commit, finalized block and runtime hashes. The existing HTTP batch
+workflow keeps its payload format. A live CRE execution after this upgrade remains unverified.
+
+Use the four-field `getBatch` reader in the anchor worker. Readers expecting six fields
+cannot decode this implementation. For scheduled status reports, deploy the ordered
+API and workflow together and follow the [rotation procedure](../docs/operations/contract-upgrade-design.md).
 
 This deployment uses the single-account testnet mode. Read `workflowEpoch()` from the proxy
 before deploying or rotating a workflow.
@@ -108,11 +118,24 @@ CRE_BSC_MAINNET=true CRE_TESTNET_EOA=false forge script --root contracts \
 ```
 
 Bind the registered ID and owner via `configureWorkflow(bytes32,address)` from the workflow
-administrator address. Set the CRE configuration's `workflowEpoch` to the value returned by
+administrator address. Only the first binding can be made while live. For subsequent
+changes the emergency pauser calls `pause()`, the administrator calls `configureWorkflow`,
+and the upgrade authority verifies the binding and calls `unpause(uint64 reviewedEpoch)`
+with the reviewed paused epoch. Before any Safe signature, read the paused flag, workflow ID,
+owner and epoch from the same finalized block on the target proxy. Record the chain, proxy,
+block number and hash with the proposal. If finality cannot be verified, defer signing. Update Safe transaction
+templates before upgrading. A later reconfiguration requires a new approval. Each call advances
+the epoch. A shared Safe provides no independent quorum or execution delay by itself.
+
+Set the CRE configuration's `workflowEpoch` to the value returned by
 `workflowEpoch()` on the proxy. Repeat after workflow rotation or emergency pause and resume.
 The payload signs that epoch together with the configured chain and proxy. Old observations
 remain readable until replaced and their events remain historical. Use `isObservationFresh`
 or `isCurrent` to determine whether an observation still applies.
+
+Each record starts at version 1. A report may refresh the same version with its original
+hash or advance by one. Revocation is terminal within that version, even across epochs.
+A new publication is required for recovery. Batch commitments remain write-once.
 
 The emergency pauser can pause immediately. The upgrade authority can resume writes, perform
 a compatible UUPS upgrade, or irreversibly call `lockUpgrades()`. In a Safe deployment,

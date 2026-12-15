@@ -72,8 +72,6 @@ export const RECONCILE_ABI = [
           { name: "manifestHash", type: "bytes32" },
           { name: "recordCount", type: "uint32" },
           { name: "submittedAt", type: "uint64" },
-          { name: "revoked", type: "bool" },
-          { name: "supersededBy", type: "bytes32" },
         ],
       },
     ],

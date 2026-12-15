@@ -13,8 +13,27 @@ it("generates the checked-in OpenAPI contract including auth, query and concurre
     readFileSync(new URL("../openapi.json", import.meta.url), "utf8"),
   );
   expect(generated).toEqual(committed);
+  const resolve = (schema: { $ref: string }) => {
+    expect(schema.$ref).toMatch(/^#\/components\/schemas\/[^/]+$/);
+    return generated.components.schemas[schema.$ref.split("/").pop()!];
+  };
+  JSON.stringify(generated, (key, value) => {
+    if (key === "$ref") expect(resolve({ $ref: value })).toBeDefined();
+    return value;
+  });
+  const publication = generated.paths["/api/v1/projects/{projectId}/cre-reports/{sequence}/publication"].get;
+  expect(publication.parameters).toContainEqual(expect.objectContaining({
+    name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 16 },
+  }));
+  expect(generated.paths["/api/v1/projects/{projectId}/cre-reports"].get.parameters)
+    .not.toContainEqual(expect.objectContaining({ name: "Idempotency-Key" }));
+  expect(publication.responses["409"].description).toContain("CRE_OBSERVATION_EXPIRED");
+  expect(publication.responses["409"].description).toContain("CONCURRENT_REQUEST");
+  const report = resolve(publication.responses["200"].content["application/json"].schema);
+  expect([...report.required].sort()).toEqual(["chainId", "contentHash", "observedAt", "receiver", "recordId",
+    "registryVersion", "sequence", "status", "validUntil"]);
   const correction = generated.paths["/api/v1/claims/{claimId}/versions"].post;
-  const request = correction.requestBody.content["application/json"].schema.definitions.correctClaimRequest;
+  const request = resolve(correction.requestBody.content["application/json"].schema);
   // Request defaults remain optional on the wire; response objects describe the complete output.
   expect(new Set(request.required)).toEqual(new Set(["valueText", "sourceCoordinate", "reason"]));
   for (const field of ["unit", "asOf", "sourceReceiptId", "evidenceTier"]) {
@@ -22,7 +41,7 @@ it("generates the checked-in OpenAPI contract including auth, query and concurre
   }
   expect(request.properties.catalogEntryId).not.toHaveProperty("default");
   expect(request.properties.documentUploadIds).not.toHaveProperty("default");
-  const response = correction.responses["200"].content["application/json"].schema.definitions.correctClaimResponse;
+  const response = resolve(correction.responses["200"].content["application/json"].schema);
   expect(response.additionalProperties).toBe(false);
   expect(response.required).toEqual(expect.arrayContaining(["catalogEntryId", "documentUploadIds", "unit", "asOf"]));
   const operations = Object.values(generated.paths).flatMap((p) =>
