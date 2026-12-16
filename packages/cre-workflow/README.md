@@ -234,7 +234,10 @@ and record identity must equal the configuration before signing; the content has
 nonzero lowercase hex; `0 < validUntil − observedAt ≤ ttlSeconds ≤ 3600`. Status values
 1–5 are passed through unchanged and never invented: 1=current observation,
 2=needs-review, 3=revoked, 5=unavailable; 4 is reserved by the receiver and not emitted by
-the API. `validUntil` is a transport deadline, not a licence or professional-approval expiry.
+the API. Every signature requires an unexpired report. The Receiver can still
+record a delayed non-`CURRENT` observation before `observedAt + maxReportTTL`.
+Its original `validUntil` remains the exclusive freshness deadline. Batch and
+`CURRENT` delivery must finish before `validUntil`.
 
 The official chain-selectors registry pins Anvil to `7759470850252068959`. The EVM client uses the selector for the validated chain/name pair.
 

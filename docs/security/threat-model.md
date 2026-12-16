@@ -805,9 +805,13 @@ Before the permanent lock, the upgrade authority can replace code that interpret
 proxy storage. An approved upgrade must preserve batch commitments and observation state.
 The BSC Testnet Receiver authenticates the pinned Forwarder, exact workflow identity, chain,
 proxy address, and signed configuration epoch. Workflow rotation, pause, and resume invalidate
-earlier observations for freshness. Ordering and version/hash guards apply within an epoch.
-Batch IDs remain unique across epochs, and an invalid commitment rolls back the accompanying
-observation. The workflow admin manages identity. The emergency pauser stops writes. The upgrade
+earlier observations for freshness. Sequence and observation-time ordering apply per record
+within an epoch. Version, hash and revocation constraints persist across epochs.
+A delayed non-`CURRENT` observation can replace a positive status until its age reaches
+`maxReportTTL`. This also advances ordering and can make a revocation terminal for
+that version. The original freshness deadline still applies. Positive observations
+and batches must arrive before their signed deadlines. Each batch ID retains its
+original commitment across epochs. The workflow admin manages identity. The emergency pauser stops writes. The upgrade
 authority can resume writes or irreversibly lock upgrades. Raw observation reads are historical,
 and the API checks freshness at the same block as the observation.
 

@@ -14,8 +14,10 @@ interface IRegistryStatusReportReceiver {
 }
 
 /// @notice Stores the latest Registry observation and append-only batch commitments.
-/// @dev The pinned Forwarder authenticates reports. The Receiver binds workflow identity,
-/// destination, epoch, time and ordering.
+/// @dev The pinned Forwarder authenticates reports. Both paths check workflow identity,
+/// destination, epoch and report times. Per record and epoch, status observations require
+/// increasing sequences and nondecreasing observation times. Batches have no sequence
+/// or cross-batch time ordering. Each batch ID binds an immutable commitment.
 contract RegistryStatusReceiver is
     Initializable,
     Ownable2StepUpgradeable,
@@ -91,6 +93,7 @@ contract RegistryStatusReceiver is
     bytes32 private constant BATCH_REPORT_TYPE = keccak256("RegistryStatusReceiver.batch.v2");
 
     error ReceiverPaused();
+    error ReceiverNotPaused();
     error PauseRequired();
     error VersionGap();
     error RevokedVersion();
@@ -155,6 +158,8 @@ contract RegistryStatusReceiver is
         __Ownable2Step_init();
         trustedForwarder = forwarder;
         maxReportTTL = maxTTL;
+        emit UpgradeAuthorityTransferred(address(0), upgrader);
+        emit EmergencyPauserChanged(pauser);
         // No workflow exists before CRE registration. A zero pair is a closed
         // bootstrap state, not a wildcard; onReport refuses every report below.
         if (workflowId != bytes32(0)) _configureWorkflow(workflowId, workflowOwner);
@@ -256,7 +261,7 @@ contract RegistryStatusReceiver is
 
     /// @notice Resume only the configuration reviewed by the upgrade authority.
     function unpause(uint64 reviewedEpoch) external onlyUpgradeAuthority {
-        if (!paused) revert InvalidConfiguration();
+        if (!paused) revert ReceiverNotPaused();
         if (reviewedEpoch != workflowEpoch) revert InvalidEpoch();
         paused = false;
         _advanceEpoch();
@@ -331,7 +336,7 @@ contract RegistryStatusReceiver is
             if (reportType != BATCH_REPORT_TYPE) revert InvalidReport();
             if (anchorEpoch != workflowEpoch) revert InvalidEpoch();
             if (chainId != block.chainid || receiver != address(this)) revert InvalidDestination();
-            _validateReportTime(observedAt, validUntil);
+            _validateReportTime({observedAt: observedAt, validUntil: validUntil, requireFresh: true});
             _appendBatch(commitment);
             return;
         }
@@ -384,7 +389,9 @@ contract RegistryStatusReceiver is
             next.recordId == bytes32(0) || next.contentHash == bytes32(0) || next.registryVersion == 0
                 || next.sequence == 0 || next.status < CURRENT || next.status > UNAVAILABLE
         ) revert InvalidReport();
-        _validateReportTime(next.observedAt, next.validUntil);
+        _validateReportTime({
+            observedAt: next.observedAt, validUntil: next.validUntil, requireFresh: next.status == CURRENT
+        });
         Report storage previous = _states[next.recordId];
         if (observationEpoch[next.recordId] == epoch) {
             if (next.sequence <= previous.sequence || next.observedAt < previous.observedAt) {
@@ -411,10 +418,13 @@ contract RegistryStatusReceiver is
         );
     }
 
-    function _validateReportTime(uint64 observedAt, uint64 validUntil) private view {
+    function _validateReportTime(uint64 observedAt, uint64 validUntil, bool requireFresh) private view {
+        // A delayed negative observation can clear a still-current record. Keep
+        // the signed expiry unchanged so accepting it never extends freshness.
+        uint256 latest = uint256(observedAt) + maxReportTTL;
         if (
-            observedAt < epochActivatedAt || observedAt > block.timestamp || validUntil <= block.timestamp
-                || validUntil <= observedAt || validUntil - observedAt > maxReportTTL
+            observedAt < epochActivatedAt || observedAt > block.timestamp || validUntil <= observedAt
+                || validUntil > latest || block.timestamp >= (requireFresh ? validUntil : latest)
         ) revert InvalidReportTime();
     }
 

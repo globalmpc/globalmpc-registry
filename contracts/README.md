@@ -133,9 +133,22 @@ The payload signs that epoch together with the configured chain and proxy. Old o
 remain readable until replaced and their events remain historical. Use `isObservationFresh`
 or `isCurrent` to determine whether an observation still applies.
 
+The API and workflow require every report to be fresh before signing. On delivery,
+the Receiver rejects `CURRENT` observations and batches at or after `validUntil`.
+For other statuses it accepts an otherwise valid report only while its age is
+strictly below `maxReportTTL`. A delayed revocation can therefore clear a longer-lived
+`CURRENT` observation. The Receiver retains the signed deadline. A late observation
+advances ordering but both freshness getters return false.
+
 Each record starts at version 1. A report may refresh the same version with its original
 hash or advance by one. Revocation is terminal within that version, even across epochs.
 A new publication is required for recovery. Batch commitments remain write-once.
+
+Fresh proxies emit `UpgradeAuthorityTransferred` from the zero address and
+`EmergencyPauserChanged` during initialization. An upgrade does not replay these
+events. Read the role getters to establish the baseline for existing proxies.
+Calling `unpause(uint64)` as the upgrade authority while active reverts with
+`ReceiverNotPaused()`.
 
 The emergency pauser can pause immediately. The upgrade authority can resume writes, perform
 a compatible UUPS upgrade, or irreversibly call `lockUpgrades()`. In a Safe deployment,
