@@ -45,7 +45,7 @@ configuration changes.
 | Identity | Authority | Frozen and live values | Input and priority |
 | --- | --- | --- | --- |
 | Batch ID | Configured CRE workflow | First accepted commitment is frozen across epochs | Exact duplicate is a no-op. A conflicting commitment reverts |
-| Status record ID | Configured CRE workflow | Registry version and its content hash persist across epochs. Sequence is scoped to the epoch | Validate identity, epoch and freshness before version and hash continuity. Apply ordering inside the epoch |
+| Status record ID | Configured CRE workflow | Registry version and its content hash persist across epochs. Sequence is scoped to the epoch | Check identity, epoch and signed time bounds before version and hash continuity. Apply ordering inside the epoch |
 | Report envelope | Configured CRE workflow | Status and batch writes are independent | Only the status and batch payload layouts are accepted |
 
 ### 배치 확정 HTTP 트리거
@@ -73,6 +73,7 @@ configuration changes.
 | Review item | Authority | Signed or frozen values | Rejection priority |
 | --- | --- | --- | --- |
 | CRE batch lookup | Registry database and a bearer credential scoped to the batch, chain, and Receiver | Each reservation gets a new random credential. The worker stores its hash and waits at least the full 10-minute lookup window before retrying | Reject missing credentials, expired reservations, and ineligible batches before signing. Before escalating the last attempt, wait out the lookup window and the maximum signed report lifetime, then reconcile against the Receiver |
+| Status delivery | Receiver block timestamp | Signed observation time and deadline | Accept CURRENT only before the signed deadline. Other statuses may arrive late only before observedAt + maxReportTTL. Late acceptance advances ordering while freshness remains false |
 | Batch lifetime | CRE DON clock and Receiver block timestamp | Observation and deadline are part of the signed envelope | Reject mismatched epoch, destination or expired reports before committing |
 | Upgrade authority | The stored upgrade authority address | Role separation is enforced on nomination and acceptance when enabled | Verify the nominee Safe configuration off-chain before assigning the role |
 

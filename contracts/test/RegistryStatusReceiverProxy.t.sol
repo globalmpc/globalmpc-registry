@@ -132,6 +132,23 @@ contract RegistryStatusReceiverProxyTest is Test {
         );
     }
 
+    function testInitializationEmitsInitialGovernanceRoles() public {
+        address upgrader = address(0xBEEF);
+        address pauser = address(0xCAFE);
+        bytes memory init = abi.encodeCall(
+            RegistryStatusReceiver.initialize,
+            (address(forwarder), WORKFLOW, WORKFLOW_OWNER, 3600, address(this), upgrader, pauser)
+        );
+        vm.expectEmit(true, true, false, false);
+        emit RegistryStatusReceiver.UpgradeAuthorityTransferred(address(0), upgrader);
+        vm.expectEmit(true, false, false, false);
+        emit RegistryStatusReceiver.EmergencyPauserChanged(pauser);
+        RegistryStatusReceiver deployed =
+            RegistryStatusReceiver(address(new ERC1967Proxy(address(implementation), init)));
+        assertEq(deployed.upgradeAuthority(), upgrader);
+        assertEq(deployed.emergencyPauser(), pauser);
+    }
+
     function testBootstrapIsClosedEvenForZeroWorkflowMetadata() public {
         assertEq(receiver.owner(), address(this));
         vm.expectRevert(RegistryStatusReceiver.UnauthorizedWorkflow.selector);
@@ -235,6 +252,10 @@ contract RegistryStatusReceiverProxyTest is Test {
         vm.prank(address(0xBAD));
         vm.expectRevert(RegistryStatusReceiver.UnauthorizedAuthority.selector);
         receiver.unpause(current);
+        receiver.unpause(current);
+        assertFalse(receiver.paused());
+        assertEq(receiver.workflowEpoch(), current + 1);
+        vm.expectRevert(RegistryStatusReceiver.ReceiverNotPaused.selector);
         receiver.unpause(current);
         assertFalse(receiver.paused());
         assertEq(receiver.workflowEpoch(), current + 1);

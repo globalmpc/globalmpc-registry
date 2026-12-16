@@ -172,6 +172,80 @@ contract RegistryStatusReceiverTest is Test {
         assertTrue(receiver.isCurrent(RECORD));
     }
 
+    function testDelayedRevocationClearsCurrentWithoutExtendingFreshness() public {
+        RegistryStatusReceiver.Report memory report = fresh();
+        deliver(report);
+        report.observedAt += 10;
+        report.validUntil = report.observedAt + 20;
+        report.sequence++;
+        report.status = receiver.REVOKED();
+        vm.warp(report.validUntil + 1);
+        assertTrue(receiver.isCurrent(RECORD));
+        deliver(report);
+        RegistryStatusReceiver.Report memory stored = receiver.getState(RECORD);
+        assertEq(stored.status, receiver.REVOKED());
+        assertEq(stored.sequence, report.sequence);
+        assertEq(stored.validUntil, report.validUntil);
+        assertFalse(receiver.isObservationFresh(RECORD));
+        assertFalse(receiver.isCurrent(RECORD));
+        vm.expectRevert(RegistryStatusReceiver.OutOfOrderReport.selector);
+        deliver(report);
+        report.status = receiver.CURRENT();
+        report.sequence++;
+        report.validUntil = uint64(block.timestamp + 60);
+        vm.expectRevert(RegistryStatusReceiver.RevokedVersion.selector);
+        deliver(report);
+    }
+
+    function testSignedDeadlineRemainsStrictForCurrent() public {
+        RegistryStatusReceiver.Report memory report = fresh();
+        vm.warp(report.validUntil);
+        vm.expectRevert(RegistryStatusReceiver.InvalidReportTime.selector);
+        deliver(report);
+        report.status = receiver.NEEDS_RE_REVIEW();
+        deliver(report);
+        assertFalse(receiver.isObservationFresh(RECORD));
+        report.sequence++;
+        report.status = receiver.CURRENT();
+        report.observedAt = uint64(block.timestamp);
+        report.validUntil = report.observedAt + 60;
+        deliver(report);
+        assertTrue(receiver.isCurrent(RECORD));
+    }
+
+    function testNonCurrentDeliveryUsesExclusiveMaximumAge() public {
+        RegistryStatusReceiver.Report memory report = fresh();
+        uint256 limit = uint256(report.observedAt) + receiver.maxReportTTL();
+        vm.warp(limit - 1);
+        for (uint8 status = 2; status <= 5; ++status) {
+            report.recordId = bytes32(uint256(status));
+            report.status = status;
+            deliver(report);
+            assertEq(receiver.getState(report.recordId).status, status);
+            assertFalse(receiver.isObservationFresh(report.recordId));
+        }
+        vm.warp(limit);
+        report.sequence++;
+        vm.expectRevert(RegistryStatusReceiver.InvalidReportTime.selector);
+        deliver(report);
+        assertEq(receiver.getState(report.recordId).sequence, 1);
+    }
+
+    function testLateDeliveryStillRequiresValidSignedWindow() public {
+        RegistryStatusReceiver.Report memory report = fresh();
+        report.status = receiver.REVOKED();
+        report.validUntil = report.observedAt;
+        vm.expectRevert(RegistryStatusReceiver.InvalidReportTime.selector);
+        deliver(report);
+        report.validUntil = report.observedAt + receiver.maxReportTTL() + 1;
+        vm.expectRevert(RegistryStatusReceiver.InvalidReportTime.selector);
+        deliver(report);
+        report.observedAt--;
+        report.validUntil = report.observedAt + 1;
+        vm.expectRevert(RegistryStatusReceiver.InvalidReportTime.selector);
+        deliver(report);
+    }
+
     function testInvalidReportTimes() public {
         RegistryStatusReceiver.Report memory report = fresh();
         report.observedAt++;
