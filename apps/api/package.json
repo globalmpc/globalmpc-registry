@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@fastify/multipart": "10.1.9",
+    "@fastify/multipart": "10.1.10",
     "@fastify/rate-limit": "11.3.0",
     "@mpc/api-contract": "workspace:*",
     "@mpc/canonical": "workspace:*",
