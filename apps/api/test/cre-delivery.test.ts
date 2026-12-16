@@ -24,6 +24,12 @@ describe("CRE receiver observation", () => {
     rpc.getBlock.mockResolvedValue({ number: 56n, timestamp: 400n });
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "matched", fresh: false });
   });
+  it("never marks a future observation fresh, including a matching payload", async () => {
+    rpc.getBlock.mockResolvedValue({ number: 55n, timestamp: 99n });
+    expect(await inspectCreDelivery(config, expected)).toEqual({ state: "unavailable", checkedAt: null, report: null, fresh: null });
+    rpc.getBlock.mockResolvedValue({ number: 56n, timestamp: 100n });
+    expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "matched", fresh: true });
+  });
   it("does not report an observation as fresh after receiver invalidation", async () => {
     rpc.readContract.mockResolvedValueOnce(state()).mockResolvedValueOnce(false);
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "matched", fresh: false });
@@ -41,6 +47,9 @@ describe("CRE receiver observation", () => {
   });
   it("reports an empty receiver separately", async () => {
     rpc.readContract.mockResolvedValueOnce({ ...state(), sequence: 0n });
+    expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "unavailable" });
+    rpc.readContract.mockResolvedValueOnce({ chainId: 0n, receiver: `0x${"00".repeat(20)}`, recordId: `0x${"00".repeat(32)}`,
+      registryVersion: 0n, contentHash: `0x${"00".repeat(32)}`, observedAt: 0n, validUntil: 0n, sequence: 0n, status: 0 });
     expect(await inspectCreDelivery(config, expected)).toMatchObject({ state: "empty", report: null, fresh: false });
   });
   it("refuses a mismatched RPC chain before contract reads", async () => {

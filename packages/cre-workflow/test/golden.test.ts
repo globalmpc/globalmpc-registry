@@ -4,8 +4,7 @@ import { fixture } from "./fixtures.js";
 
 /**
  * Vectors captured from the previous Go workflow (cre-sdk-go 1.21.0, Go encoding/json and
- * go-ethereum ABI) immediately before its removal. Matching keys means a scheduled run
- * retried across the migration reuses the same Registry idempotency reservation.
+ * go-ethereum ABI) immediately before its removal. Ordered requests keep the digest but use a distinct prefix.
  */
 const GO = {
   key: "cre-773c9a6f4f6b2ec541ba0383de9199872c270fb4877faffd612c9f68e80d588c-report",
@@ -23,15 +22,17 @@ const GO = {
 
 describe("Go golden vectors", () => {
   const { config, report } = fixture();
+  const ordered = (legacy: string) => legacy.replace(/^cre-/, "cre-ordered-v2-");
   test("idempotency keys", () => {
-    expect(executionKey(config, 1700000000n, 0)).toBe(GO.key);
-    expect(executionKey({ ...config, publicKey: "a&b<c>" }, 1700000000n, 0)).toBe(GO.keyHtml);
-    expect(executionKey(config, 1700000000n, 5)).toBe(GO.keyNanos);
-    expect(executionKey({ ...config, publicKey: "line\u2028sep\u2029x" }, 1700000000n, 0)).toBe(GO.keyLineSeparators);
-    expect(executionKey({ ...config, publicKey: "café-😀" }, 1700000000n, 0)).toBe(GO.keyNonAscii);
-    expect(executionKey({ ...config, publicKey: "q\"b\\s/\t\n\x01\x7f" }, 1700000000n, 0)).toBe(GO.keyControl);
-    expect(executionKey({ ...config, receiver: `0x${"AB".repeat(20)}` }, 1700000000n, 0)).toBe(GO.key);
-    expect(executionKey(config, 253402300799n, 999999999)).toBe(GO.keyMax);
+    expect(executionKey(config, 1700000000n, 0)).not.toBe(GO.key);
+    expect(executionKey(config, 1700000000n, 0)).toBe(ordered(GO.key));
+    expect(executionKey({ ...config, publicKey: "a&b<c>" }, 1700000000n, 0)).toBe(ordered(GO.keyHtml));
+    expect(executionKey(config, 1700000000n, 5)).toBe(ordered(GO.keyNanos));
+    expect(executionKey({ ...config, publicKey: "line\u2028sep\u2029x" }, 1700000000n, 0)).toBe(ordered(GO.keyLineSeparators));
+    expect(executionKey({ ...config, publicKey: "café-😀" }, 1700000000n, 0)).toBe(ordered(GO.keyNonAscii));
+    expect(executionKey({ ...config, publicKey: "q\"b\\s/\t\n\x01\x7f" }, 1700000000n, 0)).toBe(ordered(GO.keyControl));
+    expect(executionKey({ ...config, receiver: `0x${"AB".repeat(20)}` }, 1700000000n, 0)).toBe(ordered(GO.key));
+    expect(executionKey(config, 253402300799n, 999999999)).toBe(ordered(GO.keyMax));
   });
   test("Go escaping differs from JSON.stringify only for HTML and line separators", () => {
     expect(goJson(["<>&\u2028\u2029"])).toBe('["\\u003c\\u003e\\u0026\\u2028\\u2029"]');
@@ -39,7 +40,7 @@ describe("Go golden vectors", () => {
   });
   test("record identity, request body, consensus JSON and ABI", () => {
     expect(recordIdFor(config.publicKey)).toBe(GO.recordId);
-    expect(goJson(reportRequestBody(config))).toBe(GO.body);
+    expect(goJson(reportRequestBody(config))).toBe(GO.body.slice(0, -1) + ',"ordered":true,"workflowEpoch":"1"}');
     const validated = validateReport(JSON.stringify(report), config);
     expect(canonicalReport(validated)).toBe(GO.canonical);
     const abi = encodeReport(validated);

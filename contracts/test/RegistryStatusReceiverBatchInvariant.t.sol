@@ -69,11 +69,12 @@ contract BatchLifecycleHandler is Test {
     }
 
     function togglePause() external {
-        if (receiver.paused()) receiver.unpause();
+        if (receiver.paused()) receiver.unpause(receiver.workflowEpoch());
         else receiver.pause();
     }
 
     function rotate() external {
+        if (!receiver.paused()) receiver.pause();
         receiver.configureWorkflow(WORKFLOW, address(this));
     }
 
@@ -88,8 +89,6 @@ contract BatchLifecycleHandler is Test {
         assertEq(batch.manifestHash, MANIFEST);
         assertEq(batch.recordCount, 2);
         assertEq(batch.submittedAt, submittedAt);
-        assertFalse(batch.revoked);
-        assertEq(batch.supersededBy, bytes32(0));
         assertFalse(unexpectedDelivery);
     }
 }

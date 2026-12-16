@@ -1,7 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createViemChainClient } from "../src/viem-chain-client.js";
+import { encodeFunctionData, toFunctionSelector, toHex, decodeFunctionResult, encodeAbiParameters, parseAbiParameters, type Hex } from "viem";
+import { createViemChainClient, RECONCILE_ABI } from "../src/viem-chain-client.js";
 
 /**
  * Receipt lookup against a scripted JSON-RPC node.
@@ -14,7 +15,8 @@ import { createViemChainClient } from "../src/viem-chain-client.js";
 type Answer = { result: unknown } | { error: { code: number; message: string } };
 
 /** An answer, or one chosen by the call's params. */
-type RpcMethod = "eth_getTransactionReceipt" | "eth_getTransactionByHash" | "eth_getCode" | "eth_getTransactionCount";
+type RpcMethod = "eth_call" | "eth_blockNumber" | "eth_getBlockByNumber" | "eth_getLogs"
+  | "eth_getTransactionReceipt" | "eth_getTransactionByHash" | "eth_getCode" | "eth_getTransactionCount";
 type ScriptedAnswer = Answer | ((params: unknown[]) => Answer);
 let answers: Partial<Record<RpcMethod, ScriptedAnswer>> = {};
 const notScripted: Answer = { error: { code: -32601, message: "not scripted" } };
@@ -24,6 +26,10 @@ const evaluate = (script: ScriptedAnswer | undefined, params: unknown[]): Answer
 /** Remote method names never index a callable; each supported method has a fixed dispatch site. */
 function answerFor(method: string, params: unknown[]): Answer {
   switch (method) {
+    case "eth_call": return evaluate(answers.eth_call, params);
+    case "eth_blockNumber": return evaluate(answers.eth_blockNumber, params);
+    case "eth_getBlockByNumber": return evaluate(answers.eth_getBlockByNumber, params);
+    case "eth_getLogs": return evaluate(answers.eth_getLogs, params);
     case "eth_getTransactionReceipt": return evaluate(answers.eth_getTransactionReceipt, params);
     case "eth_getTransactionByHash": return evaluate(answers.eth_getTransactionByHash, params);
     case "eth_getCode": return evaluate(answers.eth_getCode, params);
@@ -145,5 +151,66 @@ describe("signerHasPendingTransactions", () => {
   it("throws when the count cannot be read", async () => {
     answers = { eth_getTransactionCount: failing };
     await expect(client().signerHasPendingTransactions()).rejects.toThrow();
+  });
+});
+
+it("reads the four commitment fields before and after Receiver upgrades", () => {
+  const root = `0x${"ab".repeat(32)}` as const;
+  const manifestHash = `0x${"cd".repeat(32)}` as const;
+  const data = encodeAbiParameters(parseAbiParameters("bytes32, bytes32, uint32, uint64"), [root, manifestHash, 3, 123n]);
+  const read = (data: Hex) => decodeFunctionResult({ abi: RECONCILE_ABI, functionName: "getBatch", data });
+  const expected = { root, manifestHash, recordCount: 3, submittedAt: 123n };
+  expect(read(data)).toEqual(expected);
+  expect(read(`${data}${"0".repeat(128)}`)).toEqual(expected);
+  expect(() => read(data.slice(0, -64) as Hex)).toThrow();
+});
+
+describe.each([4, 6])("Receiver with a %i-word getBatch response", words => {
+  const receiver = `0x${"12".repeat(20)}`;
+  const root = `0x${"ab".repeat(32)}` as const;
+  const manifestHash = `0x${"cd".repeat(32)}` as const;
+  const getBatch = encodeFunctionData({ abi: RECONCILE_ABI, functionName: "getBatch", args: [HASH as Hex] });
+  const committed = encodeAbiParameters(parseAbiParameters("bytes32, bytes32, uint32, uint64"),
+    [root, manifestHash, 3, 123n]) + "0".repeat((words - 4) * 64);
+  const empty = `0x${"0".repeat(words * 64)}`;
+
+  function script(result: string, latestPaused = true) {
+    const reads: string[] = [];
+    answers = {
+      eth_blockNumber: { result: "0x10" },
+      eth_getBlockByNumber: ([tag]) => tag === "finalized" || tag === "0x10"
+        ? { result: { number: "0x10", timestamp: "0x80", transactions: [] } } : notScripted,
+      eth_getLogs: { result: [] },
+      eth_call: ([input, tag]) => {
+        const { to, data } = input as { to: string; data: string };
+        if (to.toLowerCase() !== receiver) return notScripted;
+        if (data === getBatch) {
+          reads.push(`batch:${tag}`);
+          return { result };
+        }
+        if (data !== toFunctionSelector("paused()")) return notScripted;
+        reads.push(`paused:${tag}`);
+        return { result: toHex(tag === "0x10" || latestPaused ? 1n : 0n, { size: 32 }) };
+      },
+    };
+    return reads;
+  }
+
+  it("reconciles an existing commitment and refuses to move it", async () => {
+    const reads = script(committed);
+    const worker = client();
+    await expect(worker.anchoredBatch(HASH, receiver)).resolves.toEqual({ root, manifestHash, recordCount: 3, txHash: null });
+    await expect(worker.canMoveCreBatch!(HASH, receiver)).resolves.toBe(false);
+    expect(reads.sort()).toEqual(["batch:0x10", "batch:latest", "paused:0x10"]);
+  });
+
+  it("requires an absent batch and a pause at finality and at the latest block", async () => {
+    const worker = client();
+    for (const paused of [false, true]) {
+      const reads = script(empty, paused);
+      await expect(worker.anchoredBatch(HASH, receiver)).resolves.toBeNull();
+      await expect(worker.canMoveCreBatch!(HASH, receiver)).resolves.toBe(paused);
+      expect(reads.sort()).toEqual(["batch:0x10", "batch:latest", "paused:0x10", "paused:latest"]);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { contention, reportTimeout } from "../services/cre-request.js";
 import { AppError, payloadTooLarge, toErrorEnvelope } from "../errors.js";
 
 /**
@@ -42,7 +43,7 @@ function asAppError(error: unknown): unknown {
 
 export async function registerErrorHandler(app: FastifyInstance): Promise<void> {
   app.setErrorHandler((error, request, reply) => {
-    const answered = asAppError(error);
+    const answered = reportTimeout(request, error) ? contention() : asAppError(error);
     const status = answered instanceof AppError ? answered.statusCode : 500;
 
     // Details go to the server log; the response carries only the envelope. The original error

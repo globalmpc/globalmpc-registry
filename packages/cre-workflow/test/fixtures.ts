@@ -25,7 +25,7 @@ export const base64 = (value: string | Uint8Array) =>
 
 export function testRuntime(config: unknown, token: string | null = "test-token") {
   const secrets = token === null ? null : new Map([["main", new Map([["REGISTRY_BEARER_TOKEN", token]])]]);
-  return newTestRuntime<Config>(secrets, {}, config as Config);
+  return newTestRuntime<Config>(secrets, { timeProvider: () => 1700000000000 }, config as Config);
 }
 
 export function cronPayload(seconds: bigint = 1700000000n, nanos = 0): CronPayload {

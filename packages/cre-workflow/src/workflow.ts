@@ -1,3 +1,4 @@
+import { creVerificationError } from "@mpc/api-contract/cre";
 import {
   bytesToBase64, bytesToHex, consensusIdenticalAggregation, cre, hexToBase64, ok, text, TxStatus,
   type CronPayload, type HTTPPayload, type NodeRuntime, type Runtime,
@@ -10,6 +11,25 @@ import {
 const tokenPattern = /^[A-Za-z0-9._~-]+$/;
 // EVM_PB.ReceiverContractExecutionStatus.SUCCESS; the SDK root only re-exports TxStatus.
 const RECEIVER_EXECUTION_SUCCESS = 0;
+
+function verificationRetryDelay(status: number, body: string): number | undefined {
+  try {
+    const failure = creVerificationError.parse(JSON.parse(body));
+    if (!failure.retryable) return undefined;
+    if (status === 409 && failure.code === "CONCURRENT_REQUEST") return 0;
+    if (status === 503 && failure.code === "PUBLICATION_EVIDENCE_BUSY") return 0;
+    if (status === 503 && failure.code === "CRE_CLOCK_BEHIND") return 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+function waitForDestination(runtime: NodeRuntime<Config>, delay: number) {
+  // The pinned CRE SDK exposes host sleep on its node implementation but not
+  // the public NodeRuntime interface. Never busy-wait or sign on host failure.
+  if (!("sleep" in runtime) || typeof runtime.sleep !== "function") throw new WorkflowError(ERRORS.request);
+  runtime.sleep(delay);
+}
 
 /**
  * Node-mode observation. Every failure becomes a fixed message: the SDK forwards a thrown
@@ -39,7 +59,28 @@ export function requestRegistryReport(nodeRuntime: NodeRuntime<Config>, token: s
     // Neither the status text nor the body of a failed response is reflected anywhere.
     if (!ok(response)) throw new WorkflowError(ERRORS.request);
     if (response.body.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.responseSize);
-    return canonicalReport(validateReport(text(response), config));
+    const report = validateReport(text(response), config);
+    // Re-read the publication after persistence, including on an idempotent replay.
+    const verify = () => new cre.capabilities.HTTPClient().sendRequest(nodeRuntime, {
+      url: `${config.reportUrl}/${report.sequence}/publication`,
+      method: "GET",
+      multiHeaders: { Authorization: { values: [`Bearer ${token}`] }, "Idempotency-Key": { values: [key] } },
+      timeout: HTTP_TIMEOUT,
+      cacheSettings: { store: false },
+    }).result();
+    let publication = verify();
+    // Share one retry across contention and clock lag. Never repeat the POST.
+    if ((publication.statusCode === 409 || publication.statusCode === 503) && publication.body.length <= MAX_REPORT_BYTES) {
+      const delay = verificationRetryDelay(publication.statusCode, text(publication));
+      if (delay !== undefined) {
+        if (delay > 0) waitForDestination(nodeRuntime, delay);
+        publication = verify();
+      }
+    }
+    if (!ok(publication) || publication.body.length > MAX_REPORT_BYTES) throw new WorkflowError(ERRORS.request);
+    const canonical = canonicalReport(report);
+    if (canonicalReport(validateReport(text(publication), config)) !== canonical) throw new WorkflowError(ERRORS.content);
+    return canonical;
   } catch (error) {
     throw redact(error, ERRORS.request);
   }
@@ -66,6 +107,9 @@ export function onCron(runtime: Runtime<Config>, payload: CronPayload | undefine
     throw redact(error, ERRORS.consensus);
   }
   const report = validateReport(canonical, config);
+  // Publication verification and consensus consume the original observation lifetime.
+  const now = BigInt(Math.floor(runtime.now().getTime() / 1000));
+  if (now < BigInt(report.observedAt) || now >= BigInt(report.validUntil)) throw new WorkflowError(ERRORS.lifetime);
   return deliver(runtime, config, encodeReceiverReport(report, config.workflowEpoch ?? "1"));
 }
 

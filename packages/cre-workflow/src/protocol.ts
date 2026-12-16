@@ -210,14 +210,14 @@ function validateEndpoint(raw: string, allowLocalHttp: boolean): void {
 }
 
 export function reportRequestBody(config: Config) {
-  return { publicKey: config.publicKey, chainId: config.chainId, receiver: config.receiver.toLowerCase(), ttlSeconds: config.ttlSeconds };
+  return { publicKey: config.publicKey, chainId: config.chainId, receiver: config.receiver.toLowerCase(), ttlSeconds: config.ttlSeconds, ordered: true, workflowEpoch: config.workflowEpoch ?? "1" };
 }
 
 /**
  * JSON with Go `encoding/json` escaping (`<`, `>`, `&`, U+2028, U+2029 as `\u00xx`).
  * JSON.stringify emits these characters raw, and only inside strings, so the replacement
- * cannot touch structure. This keeps idempotency keys and request bytes identical to the
- * previous Go workflow; otherwise a retry across the migration would open a new report.
+ * cannot touch structure. The digest remains stable across implementations. The ordered
+ * workflow uses a separate key prefix because its request body changed.
  */
 export function goJson(value: unknown): string {
   return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -250,7 +250,7 @@ export function executionKey(config: Config, seconds: bigint, nanos: number): st
   }
   const identity = goJson([config.reportUrl, config.publicKey, config.chainId, config.receiver.toLowerCase(),
     config.ttlSeconds, seconds.toString(), nanos, ...(config.workflowEpoch && config.workflowEpoch !== "1" ? [config.workflowEpoch] : [])]);
-  return `cre-${keccak256(stringToHex(identity)).slice(2)}-report`;
+  return `cre-ordered-v2-${keccak256(stringToHex(identity)).slice(2)}-report`;
 }
 
 function reportSchema(config: Config) {

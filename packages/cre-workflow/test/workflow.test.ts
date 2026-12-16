@@ -1,11 +1,11 @@
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { test, EvmMock, HttpActionsMock, REPORT_METADATA_HEADER_LENGTH } from "@chainlink/cre-sdk/test";
-import type { CronPayload, HTTPPayload } from "@chainlink/cre-sdk";
+import { consensusIdenticalAggregation, type CronPayload, type HTTPPayload } from "@chainlink/cre-sdk";
 import { bytesToHex, decodeAbiParameters, getAddress } from "viem";
 import {
   BSC_TESTNET_SELECTOR, chainSelector, validateConfig, ERRORS, MAX_REPORT_BYTES, executionKey, parseConfig, receiverReportAbi, validateReport, type Config,
 } from "../src/protocol.js";
-import { initWorkflow, onAnchor, onCron } from "../src/workflow.js";
+import { initWorkflow, onAnchor, onCron, requestRegistryReport } from "../src/workflow.js";
 import {
   base64, cronPayload, encode, errorOf, evmMock, fixture, respondWith, successfulDelivery, testRuntime,
   type Delivery,
@@ -83,6 +83,193 @@ describe("SDKWorkflow", () => {
     expect(onCron(testRuntime(rotated), cronPayload())).toMatch(/^0x[0-9a-f]{64}$/);
   });
 
+  const diagnostic = { message: "private diagnostic", correlationId: "request-1" };
+  for (const [statusCode, code] of [[409, "CONCURRENT_REQUEST"], [503, "PUBLICATION_EVIDENCE_BUSY"], [503, "CRE_CLOCK_BEHIND"]] as const) {
+    test(`retries ${statusCode} ${code} once with the original execution key`, () => {
+      const { config, report } = fixture();
+      const conflict = { statusCode, body: base64(JSON.stringify({
+        ...diagnostic, code, retryable: true, details: { reason: "busy" },
+      })) };
+      for (const persistent of [false, true]) {
+        const runtime = testRuntime(config);
+        const sign = vi.spyOn(runtime, "report");
+        const write = vi.fn(() => successfulDelivery());
+        evmMock().writeReport = write;
+        const methods: string[] = [];
+        HttpActionsMock.testInstance().sendRequest = request => {
+          methods.push(request.method);
+          expect(request.multiHeaders["Idempotency-Key"]?.values).toEqual([executionKey(config, 1700000000n, 0)]);
+          if (request.method === "GET" && (methods.length === 2 || persistent)) return conflict;
+          return { statusCode: 200, body: base64(JSON.stringify(report)) };
+        };
+        if (persistent) expect(() => onCron(runtime, cronPayload())).toThrow(ERRORS.request);
+        else expect(onCron(runtime, cronPayload())).toBe(`0x${"03".repeat(32)}`);
+        expect(methods).toEqual(["POST", "GET", "GET"]);
+        expect(runtime.getLogs().join("\n")).not.toContain("private");
+        expect(sign).toHaveBeenCalledTimes(persistent ? 0 : 1);
+        expect(write).toHaveBeenCalledTimes(persistent ? 0 : 1);
+        sign.mockRestore();
+      }
+    });
+  }
+
+  test("waits for clock progress between verification attempts without another POST", () => {
+    const { config, report } = fixture();
+    const runtime = testRuntime(config);
+    const events: string[] = [];
+    HttpActionsMock.testInstance().sendRequest = request => {
+      events.push(request.method);
+      if (events.length === 2) return { statusCode: 503,
+        body: base64(JSON.stringify({ ...diagnostic, code: "CRE_CLOCK_BEHIND", retryable: true })) };
+      return { statusCode: 200, body: base64(JSON.stringify(report)) };
+    };
+    const result = runtime.runInNodeMode(node => {
+      Object.defineProperty(node, "sleep", { value: (ms: number) => events.push(`wait ${ms}`) });
+      return requestRegistryReport(node, "test-token", executionKey(config, 1700000000n, 0));
+    }, consensusIdenticalAggregation<string>())().result();
+    expect(JSON.parse(result)).toEqual(report);
+    expect(events).toEqual(["POST", "GET", "wait 1000", "GET"]);
+  });
+
+  for (const host of ["missing", "throwing"]) {
+    test(`stops before retry and signing when host sleep is ${host}`, () => {
+      const { config, report } = fixture();
+      const runtime = testRuntime(config);
+      const run = runtime.runInNodeMode.bind(runtime);
+      const sleep = vi.fn(() => { throw new Error("private host failure"); });
+      runtime.runInNodeMode = (fn, aggregation, options) => {
+        const wrapped: typeof fn = (node, ...args) => {
+          Object.defineProperty(node, "sleep", { value: host === "missing" ? undefined : sleep });
+          return fn(node, ...args);
+        };
+        return run(wrapped, aggregation, options);
+      };
+      const sign = vi.spyOn(runtime, "report");
+      const write = vi.fn(() => successfulDelivery());
+      evmMock().writeReport = write;
+      const methods: string[] = [];
+      HttpActionsMock.testInstance().sendRequest = request => {
+        methods.push(request.method);
+        if (methods.length === 2) return { statusCode: 503,
+          body: base64(JSON.stringify({ ...diagnostic, code: "CRE_CLOCK_BEHIND", retryable: true })) };
+        return { statusCode: 200, body: base64(JSON.stringify(report)) };
+      };
+      expect(errorOf(() => onCron(runtime, cronPayload())).message).toBe(ERRORS.request);
+      expect(methods).toEqual(["POST", "GET"]);
+      expect(sleep).toHaveBeenCalledTimes(host === "missing" ? 0 : 1);
+      expect(runtime.getLogs().join("\n")).not.toContain("private");
+      expect(sign).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      sign.mockRestore();
+    });
+  }
+
+  for (const reason of ["PUBLICATION_EVIDENCE_BUSY", "CRE_CLOCK_BEHIND"]) {
+    test(`revalidates the final GET after ${reason} before signing`, () => {
+      const { config, report } = fixture();
+      for (const outcome of ["expired", "changed", "conflict", "oversized", "timeout"]) {
+        const runtime = testRuntime(config);
+        const sign = vi.spyOn(runtime, "report");
+        const write = vi.fn(() => successfulDelivery());
+        evmMock().writeReport = write;
+        let now = Number(report.observedAt) * 1000;
+        runtime.setTimeProvider(() => now);
+        const methods: string[] = [];
+        HttpActionsMock.testInstance().sendRequest = request => {
+          methods.push(request.method);
+          if (methods.length === 1) return { statusCode: 200, body: base64(JSON.stringify(report)) };
+          if (methods.length === 2) return { statusCode: 503, body: base64(JSON.stringify({
+            ...diagnostic, code: reason, retryable: true,
+          })) };
+          if (outcome === "timeout") throw new Error("private provider details");
+          if (outcome === "oversized") return { statusCode: 200, body: base64("x".repeat(MAX_REPORT_BYTES + 1)) };
+          if (outcome === "conflict") return { statusCode: 409, body: base64(JSON.stringify({
+            ...diagnostic, code: "CONCURRENT_REQUEST", retryable: true,
+          })) };
+          if (outcome === "expired") now = Number(report.validUntil) * 1000;
+          const result = outcome === "changed" ? { ...report, sequence: "2" } : report;
+          return { statusCode: 200, body: base64(JSON.stringify(result)) };
+        };
+        const expected = outcome === "expired" ? ERRORS.lifetime : outcome === "changed" ? ERRORS.content : ERRORS.request;
+        expect(errorOf(() => onCron(runtime, cronPayload())).message).toBe(expected);
+        expect(methods).toEqual(["POST", "GET", "GET"]);
+        expect(sign).not.toHaveBeenCalled();
+        expect(write).not.toHaveBeenCalled();
+        sign.mockRestore();
+      }
+    });
+  }
+
+  test("never requests a signature after a failed or conflicting publication GET", () => {
+    const { config, report } = fixture();
+    const write = vi.fn(() => successfulDelivery());
+    evmMock().writeReport = write;
+    const ok = (value: unknown) => ({ statusCode: 200, body: base64(JSON.stringify(value)) });
+    for (const [verify, expectedError] of [
+      ...[{ registryVersion: "2" }, { contentHash: `0x${"33".repeat(32)}` }, { status: 3 }, { sequence: "2" }]
+        .map(change => [() => ok({ ...report, ...change }), ERRORS.content] as const),
+      ...[{ code: "CONCURRENT_REQUEST", retryable: false }, { code: "CRE_OBSERVATION_EXPIRED", retryable: true },
+        { code: "CONCURRENT_REQUEST", retryable: "true" }]
+        .map(body => [() => ({ statusCode: 409, body: base64(JSON.stringify({ ...diagnostic, ...body })) }), ERRORS.request] as const),
+      ...([[409, "CONCURRENT_REQUEST"], [503, "PUBLICATION_EVIDENCE_BUSY"], [503, "CRE_CLOCK_BEHIND"]] as const)
+        .flatMap(([statusCode, code]) => [
+          { message: undefined }, { message: 42 }, { correlationId: undefined }, { correlationId: 42 },
+          { details: null }, { details: [] }, { details: "private" }, { unexpected: true },
+          { message: "x".repeat(MAX_REPORT_BYTES) },
+        ].map(change => [() => ({ statusCode, body: base64(JSON.stringify({
+          ...diagnostic, code, retryable: true, ...change,
+        })) }), ERRORS.request] as const)),
+      ...([[409, "PUBLICATION_EVIDENCE_BUSY", true], [503, "CONCURRENT_REQUEST", true],
+        [503, "CRE_CLOCK_BEHIND", false], [409, "CRE_CLOCK_BEHIND", true],
+        [503, "PUBLICATION_EVIDENCE_BUSY", false], [409, "CRE_DESTINATION_CHANGED", false]] as const)
+        .map(([statusCode, code, retryable]) => [() => ({ statusCode, body: base64(JSON.stringify({ ...diagnostic, code, retryable })) }), ERRORS.request] as const),
+      [() => ({ statusCode: 409, body: base64("private invalid JSON") }), ERRORS.request] as const,
+      [() => ({ statusCode: 503, body: base64("private upstream diagnostic") }), ERRORS.request] as const,
+      [() => { throw new Error("private transport diagnostic"); }, ERRORS.request] as const,
+      [() => ({ statusCode: 200, body: base64("invalid JSON") }), ERRORS.reportInvalid] as const,
+      [() => ({ statusCode: 200, body: base64("x".repeat(MAX_REPORT_BYTES + 1)) }), ERRORS.request] as const,
+    ]) {
+      const runtime = testRuntime(config);
+      const sign = vi.spyOn(runtime, "report");
+      const methods: string[] = [];
+      HttpActionsMock.testInstance().sendRequest = request => {
+        methods.push(request.method);
+        return request.method === "POST" ? ok(report) : verify();
+      };
+      const error = errorOf(() => onCron(runtime, cronPayload()));
+      expect(error.message).toBe(expectedError);
+      expect(runtime.getLogs().join("\n")).not.toContain("private");
+      expect(methods).toEqual(["POST", "GET"]);
+      expect(sign).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      sign.mockRestore();
+    }
+  });
+
+  test("does not sign a future observation", () => {
+    const { config, report } = fixture();
+    const runtime = testRuntime(config);
+    runtime.setTimeProvider(() => 1699999999999);
+    respondWith(report);
+    runtime.report = (() => { throw new Error("unexpected signature"); }) as never;
+    expect(() => onCron(runtime, cronPayload())).toThrow(ERRORS.lifetime);
+  });
+
+  test("does not sign an observation that expires during the publication check", () => {
+    const { config, report } = fixture();
+    const runtime = testRuntime({ ...config, ttlSeconds: "1" });
+    let now = 1700000000000;
+    runtime.setTimeProvider(() => now);
+    let signatures = 0;
+    runtime.report = (() => { signatures++; throw new Error("unexpected signature"); }) as never;
+    HttpActionsMock.testInstance().sendRequest = request => {
+      if (request.method === "GET") now += 1000;
+      return { statusCode: 200, body: base64(JSON.stringify({ ...report, validUntil: "1700000001" })) };
+    };
+    expect(() => onCron(runtime, cronPayload())).toThrow(ERRORS.lifetime);
+    expect(signatures).toBe(0);
+  });
+
   test("relays one validated report through the real handler", () => {
     const { config, report } = fixture();
     const runtime = testRuntime(config);
@@ -90,6 +277,13 @@ describe("SDKWorkflow", () => {
     let writes = 0;
     HttpActionsMock.testInstance().sendRequest = (request) => {
       calls += 1;
+      if (request.method === "GET") {
+        expect(request.url).toBe(`${config.reportUrl}/${report.sequence}/publication`);
+        expect(request.multiHeaders["Idempotency-Key"]?.values).toEqual([executionKey(config, 1700000000n, 0)]);
+        expect(request.multiHeaders["Authorization"]?.values).toEqual(["Bearer test-token"]);
+        expect(request.cacheSettings?.store).toBe(false);
+        return { statusCode: 200, body: base64(JSON.stringify(report)) };
+      }
       expect(request.url).toBe(config.reportUrl);
       expect(request.method).toBe("POST");
       expect(request.multiHeaders["Authorization"]?.values).toEqual(["Bearer test-token"]);
@@ -100,7 +294,7 @@ describe("SDKWorkflow", () => {
       expect(request.timeout?.nanos ?? 0).toBe(0);
       expect(request.cacheSettings?.store).toBe(false);
       expect(JSON.parse(new TextDecoder().decode(request.body))).toStrictEqual({
-        publicKey: config.publicKey, chainId: config.chainId, receiver: config.receiver, ttlSeconds: config.ttlSeconds,
+        publicKey: config.publicKey, chainId: config.chainId, receiver: config.receiver, ttlSeconds: config.ttlSeconds, ordered: true, workflowEpoch: config.workflowEpoch ?? "1",
       });
       return { statusCode: 200, body: base64(JSON.stringify(report)) };
     };
@@ -115,7 +309,7 @@ describe("SDKWorkflow", () => {
       return successfulDelivery();
     };
     expect(onCron(runtime, cronPayload())).toBe(`0x${"03".repeat(32)}`);
-    expect([calls, writes]).toEqual([1, 1]);
+    expect([calls, writes]).toEqual([2, 1]);
     expect(runtime.getLogs().join("\n")).toContain("Registry status report delivered");
     expect(runtime.getLogs().join("\n")).not.toContain("test-token");
     expect(initWorkflow(config)).toHaveLength(1);
@@ -360,7 +554,7 @@ describe("ReceiverCanonicalization", () => {
     expect(parsed.receiver).toBe(config.receiver);
     const runtime = testRuntime(upper);
     HttpActionsMock.testInstance().sendRequest = (request) => {
-      expect(JSON.parse(new TextDecoder().decode(request.body)).receiver).toBe(config.receiver);
+      if (request.method === "POST") expect(JSON.parse(new TextDecoder().decode(request.body)).receiver).toBe(config.receiver);
       return { statusCode: 200, body: base64(JSON.stringify(report)) };
     };
     evmMock().writeReport = (request) => {

@@ -127,9 +127,11 @@ contract RegistryStatusReceiverTest is Test {
 
     function testVersionRollbackAndSameVersionHashMutationRejected() public {
         RegistryStatusReceiver.Report memory report = fresh();
-        report.registryVersion = 2;
         deliver(report);
+        report.registryVersion = 2;
         report.sequence = 2;
+        deliver(report);
+        report.sequence = 3;
         report.registryVersion = 1;
         vm.expectRevert(RegistryStatusReceiver.VersionRollback.selector);
         deliver(report);
@@ -146,6 +148,7 @@ contract RegistryStatusReceiverTest is Test {
         RegistryStatusReceiver.Report memory report = fresh();
         deliver(report);
         for (uint8 status = 2; status <= 5; status++) {
+            if (status == 4) report.registryVersion++;
             report.sequence++;
             report.status = status;
             deliver(report);
@@ -233,6 +236,53 @@ contract RegistryStatusReceiverTest is Test {
         assertTrue(receiver.supportsInterface(type(IRegistryStatusReportReceiver).interfaceId));
         assertTrue(receiver.supportsInterface(type(IERC165).interfaceId));
         assertFalse(receiver.supportsInterface(0xffffffff));
+    }
+
+    function testRejectSecondVersionOnEmptyRecord() public {
+        RegistryStatusReceiver.Report memory report = fresh();
+        report.registryVersion = 2;
+        vm.expectRevert(RegistryStatusReceiver.VersionGap.selector);
+        deliver(report);
+        assertEq(receiver.getState(RECORD).registryVersion, 0);
+        deliver(fresh());
+        report.sequence = 2;
+        deliver(report);
+        assertEq(receiver.getState(RECORD).registryVersion, 2);
+    }
+
+    function testFuzzRejectSkippedVersions(uint64 version) public {
+        vm.assume(version > 2);
+        RegistryStatusReceiver.Report memory report = fresh();
+        report.registryVersion = version;
+        vm.expectRevert(RegistryStatusReceiver.VersionGap.selector);
+        deliver(report);
+        deliver(fresh());
+        report.sequence = 2;
+        vm.expectRevert(RegistryStatusReceiver.VersionGap.selector);
+        deliver(report);
+        assertEq(receiver.getState(RECORD).registryVersion, 1);
+    }
+
+    function testRevocationSurvivesEpochUntilNewPublication() public {
+        RegistryStatusReceiver.Report memory report = fresh();
+        report.status = 3;
+        deliver(report);
+        report.sequence++;
+        report.status = 2;
+        vm.expectRevert(RegistryStatusReceiver.RevokedVersion.selector);
+        deliver(report);
+        receiver.pause();
+        receiver.unpause(receiver.workflowEpoch());
+        report.status = 1;
+        vm.expectRevert(RegistryStatusReceiver.RevokedVersion.selector);
+        forwarder.deliver(receiver, metadata(), abi.encode(report, uint64(3)));
+        report.status = 3;
+        forwarder.deliver(receiver, metadata(), abi.encode(report, uint64(3)));
+        report.sequence++;
+        report.registryVersion++;
+        report.status = 1;
+        forwarder.deliver(receiver, metadata(), abi.encode(report, uint64(3)));
+        assertTrue(receiver.isCurrent(RECORD));
     }
 
     function testIndependentRecordsKeepSeparateOrderingAndHealth() public {
