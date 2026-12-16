@@ -16,7 +16,7 @@
     "@mpc/config": "workspace:*",
     "@mpc/db": "workspace:*",
     "postgres": "^4.3.0",
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "@mpc/canonical": "workspace:*"
   }
 }
