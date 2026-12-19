@@ -184,7 +184,11 @@ services:
       # The web origin: invitation links, the passkey origin and the OIDC redirect base.
       WEB_ORIGIN: http://localhost:3000
       CHAIN_ID: "31337"
-      CRE_CHAIN_RPC_URL: http://anvil:8545
+      CRE_CHAIN_ID: "${CRE_CHAIN_ID:-31337}"
+      CRE_CHAIN_RPC_URL: "${CRE_CHAIN_RPC_URL:-}"
+      CHAIN_RPC_URL: http://anvil:8545
+      ANCHOR_SUBMISSIONS_ENABLED: "${ANCHOR_SUBMISSIONS_ENABLED:-false}"
+      ANCHOR_WORKER_EXPECTED: "${ANCHOR_WORKER_EXPECTED:-${ANCHOR_SUBMISSIONS_ENABLED:-false}}"
       NODE_ENV: development
       # Google sign-in: off unless both id and secret are set.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -229,21 +233,17 @@ services:
       start_period: 60s
     depends_on:
       login-roles: { condition: service_completed_successfully }
-      anvil: { condition: service_started }
     environment:
       WORKER_HEALTH_FILE: /tmp/worker-heartbeat
       # The worker spans every project, so it connects with a dedicated role (0012).
       DATABASE_URL: ${WORKER_DATABASE_URL:-postgres://mpc_worker_login:worker@postgres:5432/mpc_dev}
-      ANCHOR_SIGNER_PRIVATE_KEY: ${ANCHOR_SIGNER_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
-      CHAIN_RPC_URL: http://anvil:8545
       CHAIN_ID: "31337"
-      ANCHOR_CONTRACT_ADDRESS: "${ANCHOR_CONTRACT_ADDRESS:-}"
-      ANCHOR_CONFIRMATIONS: "2"
-      ANCHOR_POLL_MS: "2000"
-      ANCHOR_RECHECK_MS: "5000"
-      # Local anvil value only. anvil accounts hold no real assets. How to set the production
-      # value is in `docs/operations/deployment.md`.
-      ANCHOR_DAILY_SPEND_CAP_WEI: "1000000000000000000"
+      CRE_CHAIN_ID: "${CRE_CHAIN_ID:-97}"
+      CRE_CHAIN_RPC_URL: "${CRE_CHAIN_RPC_URL:-}"
+      CRE_RECEIVER_ADDRESS: "${CRE_RECEIVER_ADDRESS:-}"
+      CRE_WORKFLOW_BINDING: "${CRE_WORKFLOW_BINDING:-}"
+      CRE_TRIGGER_SIGNER_PRIVATE_KEY: "${CRE_TRIGGER_SIGNER_PRIVATE_KEY:-}"
+      CRE_GATEWAY_URL: "${CRE_GATEWAY_URL:-}"
     command: ["node", "node_modules/tsx/dist/cli.mjs", "src/main.ts"]
 
   # Outbox publishing and notification webhook delivery. Without it, events and webhooks pile

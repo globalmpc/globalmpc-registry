@@ -1,7 +1,7 @@
 # `@mpc/cre-workflow` — Registry → Chainlink CRE proof of concept
 
 A TypeScript Chainlink CRE workflow built on the official `@chainlink/cre-sdk` **1.25.0**
-(pinned). It uses the Cron, HTTP, consensus, signed-report and EVM capabilities. The allowlisted chains are BSC Testnet (97) and local Anvil (31337); mismatched chain/name pairs and every other chain are rejected. A registered chain selector does not establish CRE DON capability availability.
+(pinned). It uses the Cron, HTTP, consensus, signed-report and EVM capabilities. The workflow supports BSC mainnet (56) for HTTP batches, BSC Testnet (97) and local Anvil (31337). It rejects mismatched chain names and IDs. A registered chain selector does not establish CRE DON capability availability.
 It runs on a CRE DON, not on our servers, so it lives under `packages/` as a deployable
 artifact (see the placement rule in `CONTRIBUTING.md`). Request and report shapes come
 from `@mpc/api-contract/cre`, the same schemas the API route uses.
@@ -9,7 +9,7 @@ from `@mpc/api-contract/cre`, the same schemas the API route uses.
 This replaces the earlier standalone Go workflow (`cre-sdk-go` 1.21.0). It keeps the Go
 workflow's behaviour; the differences are listed under [Changes from the Go workflow](#changes-from-the-go-workflow).
 
-**Status: proof of concept. Live CRE execution has never been verified.**
+**Release status** — BSC mainnet delivery awaits end-to-end verification.
 
 ## What the workflow does
 
@@ -135,10 +135,10 @@ generating timestamps or consuming sequence numbers. A previously issued report 
   (including a bare `?`), fragments, percent-encoding, dot segments and ports outside
   1–65535 are rejected. The CRE HTTP capability does not follow redirects and the workflow
   rejects non-2xx responses, so configure a direct endpoint.
-- `chainName`/`chainId` must be `anvil-devnet`/`31337` or `binance_smart_chain-testnet`/`97`; the receiver must be a nonzero
+- `chainName`/`chainId` must be `anvil-devnet`/`31337`, `binance_smart_chain-testnet`/`97` or `binance_smart_chain-mainnet`/`56`; the receiver must be a nonzero
   20-byte address and is canonicalised to lowercase.
-- `ttlSeconds` is 1–3600, `gasLimit` a positive uint64, `schedule` 1–100 UTF-8 bytes and
-  `publicKey` 1–200 UTF-8 bytes. The configuration document is at most 16 KiB and must be a
+- `ttlSeconds` is 1–3600, `gasLimit` a positive uint64. Scheduled observations require a
+  `schedule` of 1–100 UTF-8 bytes and a `publicKey` of 1–200 UTF-8 bytes. The configuration document is at most 16 KiB and must be a
   single JSON document.
 
 ## Tests and build
@@ -241,6 +241,13 @@ Its original `validUntil` remains the exclusive freshness deadline. Batch and
 
 The official chain-selectors registry pins Anvil to `7759470850252068959`. The EVM client uses the selector for the validated chain/name pair.
 
+### BSC mainnet
+
+The `production` target registers `registry-batches-mainnet` in the Chainlink private registry and sends batch reports to BSC (56).
+Follow the [release procedure](../../docs/operations/mainnet-contract.md#cre-delivery-readiness).
+Only HTTP batch delivery is supported on mainnet. Leave the schedule empty and omit the
+project observation settings and bearer secret. Use an explicit epoch and disable local HTTP.
+
 ### Batch commitments
 
 Set `anchorTriggerSigner` to the authorized EVM address and `schedule` to an empty string
@@ -296,7 +303,7 @@ Official references:
 
 - [TypeScript SDK](https://github.com/smartcontractkit/cre-sdk-typescript)
 
-## Dev workspace (BSC Testnet97)
+## Dev workspace (BSC Testnet 97)
 
 Deploy the Receiver proxy using [the contract instructions](../../contracts/README.md).
 Set `CRE_CHAIN_ID=97` and `CRE_CHAIN_RPC_URL` on the API; keep the anchor settings unchanged.

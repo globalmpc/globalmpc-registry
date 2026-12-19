@@ -4,19 +4,34 @@ New deployments use a single `RegistryStatusReceiver` UUPS proxy for observation
 The [upgrade design](../docs/operations/contract-upgrade-design.md) defines the trust boundaries.
 The [mainnet readiness notes](../docs/operations/mainnet-contract.md) cover release prerequisites. Configure clients with the proxy address.
 
+## Current BSC Mainnet Receiver
+
+| Field | Value |
+| --- | --- |
+| Chain | BSC Mainnet (56) |
+| Receiver proxy | [`0x302B23F11Afc3B20CE91396fc18C50d8851151Ba`](https://bscscan.com/address/0x302B23F11Afc3B20CE91396fc18C50d8851151Ba) |
+| Current implementation | [`0x6D74fA4790e9601322ed78fc7C8f45C14Ca928db`](https://bscscan.com/address/0x6D74fA4790e9601322ed78fc7C8f45C14Ca928db) |
+| Deployment | [Implementation](https://bscscan.com/tx/0xeb27b3e681d455be2e6352f7a0a077b1f41b1fbc5e16b863d7713a53896c2439) and [proxy initialization](https://bscscan.com/tx/0x6f6587899365d78543a716238f7cd6ea5e38abcf40adad1e8bd217684a95be3f) |
+| Batch workflow | `registry-batches-mainnet` in the CRE private registry |
+| Initial workflow epoch | `1` |
+
+The proxy was initialized with the workflow identity and three distinct Safes on 18 December 2026.
+The [deployment record](../docs/operations/cre-receiver-mainnet.json) captures the finalized
+binding. Live batch delivery remains unverified.
+
 ## Current BSC Testnet Receiver
 
 | Field | Value |
 | --- | --- |
 | Chain | BSC Testnet (97) |
 | Receiver proxy | [`0x196775748613982cad018053fD7c73cc421a6911`](https://testnet.bscscan.com/address/0x196775748613982cad018053fD7c73cc421a6911) |
-| Current implementation | [`0xf214B75289009765Dab9BB193Bb4Ad6237a67753`](https://testnet.bscscan.com/address/0xf214B75289009765Dab9BB193Bb4Ad6237a67753) |
-| Implementation deployment | [BSC Testnet transaction](https://testnet.bscscan.com/tx/0x0032ac46bf18f6ca9fd01c904cf69f33a47db09532ce9a7edaab9df21889da82) |
-| Upgrade | [BSC Testnet upgrade transaction](https://testnet.bscscan.com/tx/0x3bb5c953ce34f5106c5d06d2af8a58b22538de5002d92cdcf961d0f78decbe91) |
+| Current implementation | [`0x4e50F6F1990168ac484a47daf94B7979cD4c05e3`](https://testnet.bscscan.com/address/0x4e50F6F1990168ac484a47daf94B7979cD4c05e3) |
+| Implementation deployment | [BSC Testnet transaction](https://testnet.bscscan.com/tx/0xcf9ae80042d4dd74a47c2b749d9366770f9b67dc3522c3202941576e22c43047) |
+| Upgrade | [BSC Testnet upgrade transaction](https://testnet.bscscan.com/tx/0x77f9e1aa59b9802a3bd0233176cbb95a266cedf89fbded1bc8fafa24908f3fe6) |
 | Batch workflow | `registry-batches-auth-dev` |
 | Workflow epoch | `4` as of the [workflow binding transaction](https://testnet.bscscan.com/tx/0x8b8bfccff1fc65cae1d2d2d52a50e7585ddb878244af89ed14e11c2bfb39236f) |
 
-The 14 December 2026 UUPS upgrade preserved the proxy, governance addresses, Forwarder,
+The 18 December 2026 UUPS upgrade preserved the proxy, governance addresses, Forwarder,
 workflow binding, epoch and 3,600-second TTL. The [deployment record](../docs/operations/cre-receiver-deployment.json)
 contains the source commit, finalized block and runtime hashes. The existing HTTP batch
 workflow keeps its payload format. A live CRE execution after this upgrade remains unverified.

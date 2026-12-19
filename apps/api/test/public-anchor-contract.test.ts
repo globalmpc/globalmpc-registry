@@ -34,11 +34,11 @@ describeDb("public anchor contract", () => {
   beforeAll(async () => {
     // The API has no contract setting of its own. The worker's variable is set in the process
     // and the config anyway, so code that reached for "the current contract" would surface here.
-    previousEnv = process.env["ANCHOR_CONTRACT_ADDRESS"];
-    process.env["ANCHOR_CONTRACT_ADDRESS"] = CONFIGURED;
+    previousEnv = process.env["CRE_RECEIVER_ADDRESS"];
+    process.env["CRE_RECEIVER_ADDRESS"] = CONFIGURED;
     fx = await setupFixture();
     app = await buildServer(
-      loadConfig({ ...testEnv(), ANCHOR_CONTRACT_ADDRESS: CONFIGURED }),
+      loadConfig({ ...testEnv({ ANCHOR_SUBMISSION_CHAIN_ID: "97" }), CRE_RECEIVER_ADDRESS: CONFIGURED }),
       fx.appSql,
     );
 
@@ -63,9 +63,9 @@ describeDb("public anchor contract", () => {
     expect(batch.statusCode).toBe(200);
 
     // The worker records the contract before or with the hash. Here: before — a row that names
-    // a contract (from an earlier attempt, or a Safe proposal awaiting signatures) but has no hash.
+    // a contract from an earlier delivery attempt but has no hash.
     const [row] = await fx.sql<{ batch_id: string; contract_address: string }[]>`
-      UPDATE chain.transactions t SET contract_address = ${SENT_TO}
+      UPDATE chain.transactions t SET chain_id = 31337, contract_address = ${SENT_TO}
       FROM chain.anchor_batch_leaves l
       WHERE l.entry_version_id = ${entryVersionId} AND t.batch_id = l.batch_id
       RETURNING t.batch_id, t.contract_address
@@ -75,8 +75,8 @@ describeDb("public anchor contract", () => {
   });
 
   afterAll(async () => {
-    if (previousEnv === undefined) delete process.env["ANCHOR_CONTRACT_ADDRESS"];
-    else process.env["ANCHOR_CONTRACT_ADDRESS"] = previousEnv;
+    if (previousEnv === undefined) delete process.env["CRE_RECEIVER_ADDRESS"];
+    else process.env["CRE_RECEIVER_ADDRESS"] = previousEnv;
     await app.close();
     await fx.close();
   });
@@ -108,16 +108,32 @@ describeDb("public anchor contract", () => {
     expect(await matchFor(leafHash)).toMatchObject({ chainId: null, contractAddress: null, transactionHash: null });
   });
 
-  it("returns the stored contract with the hash, not the deployment's configured one", async () => {
+  async function confirmCurrent() {
     await fx.sql`
       UPDATE chain.transactions
       SET state = 'confirmed', tx_hash = ${txHash}, block_number = 42, block_hash = ${`0x${"cd".repeat(32)}`}
       WHERE batch_id = ${batchRowId}
     `;
+  }
+
+  it("returns the stored contract with the hash, not the deployment's configured one", async () => {
+    await confirmCurrent();
     expect(await proofOf()).toMatchObject({ chainId: 31337, contractAddress: SENT_TO, transactionHash: txHash });
     for (const q of [txHash, leafHash, txHash.toUpperCase().replace("0X", "0x")]) {
       expect(await matchFor(q)).toMatchObject({ chainId: 31337, contractAddress: SENT_TO, transactionHash: txHash });
     }
+  });
+
+  it("finds a replaced receipt on the same row without presenting it as current", async () => {
+    await confirmCurrent();
+    const prior = hash();
+    const [role] = await fx.appSql`SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`;
+    expect(role).toEqual({ rolsuper: false, rolbypassrls: false });
+    await fx.sql`
+      INSERT INTO chain.gas_spend (chain_id, tx_hash, transaction_id, gas_used, effective_gas_price)
+      SELECT chain_id, ${prior}, id, 1, 1 FROM chain.transactions WHERE batch_id = ${batchRowId}
+    `;
+    expect(await matchFor(prior)).toMatchObject({ chainId: 31337, contractAddress: SENT_TO, transactionHash: txHash });
   });
 
   it("text matches carry no contract", async () => {
@@ -133,6 +149,7 @@ describeDb("public anchor contract", () => {
   });
 
   it("names no contract for an anchor stored without one, and only the latest row decides", async () => {
+    await confirmCurrent();
     // A later transaction row for the batch, written before the worker stored the contract.
     const legacyHash = hash();
     await fx.sql`

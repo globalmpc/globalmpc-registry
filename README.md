@@ -14,7 +14,7 @@ with **BNB Smart Chain (BSC)** as its intended production network. Project teams
 supporting evidence, reviewers sign their findings, and approvers decide which records
 can be published. A public Explorer lets readers inspect published records and their proofs.
 
-**Status:** In development. BSC mainnet deployment is pending.
+**Status:** The BSC mainnet Receiver is deployed. End-to-end production batch delivery remains unverified.
 
 ## Technology Stack
 
@@ -26,7 +26,7 @@ can be published. A public Explorer lets readers inspect published records and t
 
 ## Supported Networks
 
-- **BNB Smart Chain Mainnet (Chain ID: 56)** — intended production network; deployment pending.
+- **BNB Smart Chain Mainnet (Chain ID: 56)** — RegistryStatusReceiver for HTTP batch commitments.
 - **BSC Testnet (Chain ID: 97)** — RegistryStatusReceiver for CRE reports and batch commitments.
 - **Local Anvil (Chain ID: 31337)** — development and automated testing.
 
@@ -34,17 +34,18 @@ can be published. A public Explorer lets readers inspect published records and t
 
 | Network | Contract | Address |
 |---|---|---|
-| BNB Smart Chain Mainnet | RegistryStatusReceiver | Deployment pending |
+| BSC Mainnet (56) | RegistryStatusReceiver proxy | [`0x302B23F11Afc3B20CE91396fc18C50d8851151Ba`](https://bscscan.com/address/0x302B23F11Afc3B20CE91396fc18C50d8851151Ba) |
+| BSC Mainnet (56) | RegistryStatusReceiver implementation | [`0x6D74fA4790e9601322ed78fc7C8f45C14Ca928db`](https://bscscan.com/address/0x6D74fA4790e9601322ed78fc7C8f45C14Ca928db) |
 | BSC Testnet (97) | Active RegistryStatusReceiver proxy | [`0x196775748613982cad018053fD7c73cc421a6911`](https://testnet.bscscan.com/address/0x196775748613982cad018053fD7c73cc421a6911) |
-| BSC Testnet (97) | Active RegistryStatusReceiver implementation | [`0xf214B75289009765Dab9BB193Bb4Ad6237a67753`](https://testnet.bscscan.com/address/0xf214B75289009765Dab9BB193Bb4Ad6237a67753) |
+| BSC Testnet (97) | Active RegistryStatusReceiver implementation | [`0x4e50F6F1990168ac484a47daf94B7979cD4c05e3`](https://testnet.bscscan.com/address/0x4e50F6F1990168ac484a47daf94B7979cD4c05e3) |
 
-Configure BSC testnet clients with the Receiver proxy address. Historical proofs retain the
+Configure BSC clients with the Receiver proxy address. Historical proofs retain the
 chain ID and contract address that committed them.
 
-For the current BSC Receiver deployment and upgrade transaction, see the
-[contract deployment record](contracts/README.md#current-bsc-testnet-receiver)
+See the [mainnet deployment](contracts/README.md#current-bsc-mainnet-receiver) and
+[testnet upgrade](contracts/README.md#current-bsc-testnet-receiver) records.
 
-Local development and CI create their own contract addresses. Mainnet deployment is pending.
+Local development and CI create their own contract addresses.
 
 ## BNB Chain Configuration
 
@@ -56,12 +57,12 @@ BNB Smart Chain is set as the target network in these files:
   other value stops the API at startup.
 - [`apps/api/src/bootstrap.ts`](apps/api/src/bootstrap.ts) — applies the same rule when the
   registry is initialized; `BOOTSTRAP_CHAIN_ID` defaults to `CHAIN_ID`.
-- [`apps/anchor-worker/src/anchor-config.ts`](apps/anchor-worker/src/anchor-config.ts) — refuses any
-  other `CHAIN_ID` too. Solo EOA anchoring is possible only on local Anvil (31337). Mainnet anchors through the Safe only.
+- [The anchor worker](apps/anchor-worker/src/anchor-config.ts) requests CRE delivery on BSC
+  mainnet or testnet. Safes govern the Receiver independently of delivery.
 - [`contracts/foundry.toml`](contracts/foundry.toml) — declares a `bsc` RPC endpoint read from
   `BSC_RPC_URL`.
 - [`docs/operations/mainnet-contract.md`](docs/operations/mainnet-contract.md) — the BSC mainnet (Chain ID 56)
-  deployment procedure and the decisions it waits on.
+  deployment record and production activation checks.
 - [`.env.example`](.env.example) — defaults to the local chain (31337) for development.
 
 ## Workspace roles
@@ -98,6 +99,8 @@ evaluator. Existing demo data and signed/public history are preserved; see
 CRE reports are delivered to the upgradeable RegistryStatusReceiver proxy, which can also store batch commitments. Deployment,
 workflow binding and upgrades are documented in the [contract README](contracts/README.md)
 
+For BSC mainnet HTTP batches, follow the [chain 56 release procedure](docs/operations/mainnet-contract.md#cre-delivery-readiness).
+
 Set `CRE_CHAIN_ID=97` and `CRE_CHAIN_RPC_URL` on the API for BSC Testnet delivery.
 These settings do not change the existing anchor's `CHAIN_ID` or RPC.
 Project → CRE generates observations and downloads workflow configuration;
@@ -133,9 +136,21 @@ docker compose -f docker/docker-compose.yml up --build
 
 Open **http://localhost:3000**. Compose starts the web app, API, background workers,
 PostgreSQL, object storage, file scanner and local Anvil chain. The initial stack has no
-published project records or deployed anchor contract. To enable local anchoring, deploy with
-`contracts/script/DeployRegistryAnchor.s.sol` and set `ANCHOR_CONTRACT_ADDRESS` to the printed Receiver proxy
-address, then run `docker compose -f docker/docker-compose.yml up -d anchor-worker`.
+published project records. Local Anvil runs without on-chain delivery. For BSC Testnet,
+set `CRE_CHAIN_ID=97`, `CRE_CHAIN_RPC_URL`, `CRE_RECEIVER_ADDRESS` and
+`CRE_TRIGGER_SIGNER_PRIVATE_KEY` for the Compose stack. Set `ANCHOR_WORKER_EXPECTED=true` and `ANCHOR_SUBMISSIONS_ENABLED=true`
+only after configuring the workflow and run `docker compose -f docker/docker-compose.yml --profile anchor up -d`.
+
+Use a dedicated Testnet workflow. Route HTTPS GET requests for `/api/v1/public/cre-batches/*`
+to the Compose API sharing the worker's database. Preserve the path and Authorization header,
+disable caching and keep bearer tokens out of logs. Set the workflow's `batchLookupUrl` to
+`https://<your-host>/api/v1/public/cre-batches`. CRE appends the batch ID and Receiver.
+A shared development API cannot read local reservations. Deploy the workflow for chain 97
+with the worker's trigger signer authorized and bind its ID and epoch to the Testnet Receiver.
+
+Compose expects a worker heartbeat when submissions are enabled. To freeze new requests
+while monitoring pending work, keep the `anchor` profile running and set
+`ANCHOR_SUBMISSIONS_ENABLED=false` and `ANCHOR_WORKER_EXPECTED=true`.
 
 Upgrading a stack created before the switch to the Chainguard MinIO image: that image runs as
 uid 65532, so an existing root-owned `miniodata` volume makes MinIO fail with "file access

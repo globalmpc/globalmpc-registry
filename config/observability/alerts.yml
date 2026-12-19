@@ -16,10 +16,9 @@ groups:
         annotations:
           summary: "API scrape has failed for 2 minutes"
 
-      # When gauge queries fail, the anchor/outbox/quarantine values stay **un-updated**.
-      # They do not drop to 0, so no other alert fires, and that is the danger.
+      # A failed refresh omits DB samples and reports the collection failure separately.
       - alert: MpcGaugeScrapeFailing
-        expr: increase(mpc_gauge_scrape_failed_total[10m]) > 0
+        expr: (mpc_gauge_refresh_success == 0) or (increase(mpc_gauge_scrape_failed_total[10m]) > 0)
         for: 0m
         labels: { severity: ticket }
         annotations:
@@ -67,7 +66,8 @@ groups:
       # a deployment with no uploads yet, `mpc_uploads_quarantined` is 0 and that 0 cannot be told
       # apart from healthy. The signal a worker emits itself does not depend on the queue.
       - alert: MpcWorkerHeartbeatStale
-        expr: mpc_worker_seconds_since_heartbeat > 300
+        # Match the full scrape label set so retirement cannot silence another target.
+        expr: (mpc_worker_seconds_since_heartbeat > 300) unless (mpc_worker_expected{state="anchor"} == 0)
         for: 5m
         labels: { severity: page }
         annotations:
@@ -75,8 +75,15 @@ groups:
 
       # A worker that has never signalled **has no time series at all.** Something absent
       # cannot be caught with `> 0`, so `absent()` is needed separately.
+      - alert: MpcAnchorWorkerNeverSeen
+        expr: (mpc_worker_expected{state="anchor"} == 1) unless mpc_worker_seconds_since_heartbeat{state="anchor"}
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "Anchor worker is expected but has never reported"
+
       - alert: MpcScanWorkerNeverSeen
-        expr: absent(mpc_worker_seconds_since_heartbeat{state="scan"})
+        expr: (mpc_gauge_refresh_success == 1) unless ignoring(state) mpc_worker_seconds_since_heartbeat{state="scan"}
         for: 10m
         labels: { severity: page }
         annotations:
@@ -97,25 +104,28 @@ groups:
 
   - name: mpc-anchor
     rules:
+      - alert: MpcAnchorBindingUnavailable
+        expr: (mpc_worker_binding_unavailable{state="anchor"} == 1) unless (mpc_worker_expected{state="anchor"} == 0)
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "Queued batches cannot obtain the CRE Receiver binding"
+
+      - alert: MpcAnchorFinalityDelayed
+        expr: mpc_anchor_oldest_included_seconds > 3600
+        labels: { severity: page }
+        annotations:
+          summary: "An included anchor remains unconfirmed over an hour after submission"
+
       # Anchor submission failures. Counted from the DB without adding an HTTP surface to the
       # worker — a dead worker does not report its own counters, but accumulated rows stay visible.
       - alert: MpcAnchorSubmissionFailed
         expr: |
-          sum(mpc_anchor_transactions{state=~"failed|reverted|reconciliation_required"}) > 0
+          sum(mpc_anchor_transactions{state=~"failed|reverted|dropped|reconciliation_required"}) > 0
         for: 15m
         labels: { severity: page }
         annotations:
           summary: "There are anchor transactions that failed to finalize"
-
-      # A Safe proposal still waiting for signatures. `proposed` is not a failure state, so the
-      # rule above never sees it — a proposal nobody signs stalls anchoring without a sound.
-      # Replaced or rejected proposals already end as failed; what remains here waits on people.
-      - alert: MpcAnchorProposalStale
-        expr: max(mpc_anchor_proposal_oldest_age_seconds) > 86400
-        for: 15m
-        labels: { severity: ticket }
-        annotations:
-          summary: "A Safe anchor proposal has waited for signatures for over 24 hours"
 
       # Undelivered notifications. They remain in the app, so no information is lost, but a
       # state of "believing they were sent" arises.

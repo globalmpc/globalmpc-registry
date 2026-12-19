@@ -13,10 +13,31 @@ Migration 0179 adds a nullable issuance epoch. Apply it before starting the
 new API. Older images omit that column. After rollback keep the column and
 treat reports issued by those images as legacy observations on re-upgrade.
 
-For a workflow replacement, pause scheduling and drain pending executions.
-When sharing a binding with the batch trigger, stop new submissions but keep
-reconciliation running. Before reopening, verify a fresh observation, rejection
-of a mismatched key and the batch lookup and delivery path if enabled.
+For a workflow replacement, pause any schedule and follow the
+[API write freeze and drain checks](../../cdk/README.md#cre-batch-submissions-on-bsc).
+Keep the worker running throughout the change. Before restoring the previous API
+write setting, verify the binding, rejection of a mismatched key, batch lookup and
+the delivery path. Verify a fresh observation if scheduled reporting is enabled.
+
+### BSC mainnet rollback
+
+The release before mainnet CRE support rejects `CRE_CHAIN_ID=56` and
+`ANCHOR_SUBMISSION_CHAIN_ID=56` in the API. Its CRE worker accepts only chain 97.
+A successful database drill alone cannot establish mainnet compatibility.
+
+1. Freeze creation and resubmission on the current API and drain outstanding work
+   as above. Keep the chain-56 worker and its configuration in place. If work
+   remains or reconciliation is uncertain, keep writes frozen and deploy a
+   forward fix. Never redirect mainnet batches to chain 97.
+2. After activation, use only a rollback target verified with the mainnet selectors,
+   Receiver binding and current database. If none is available, fix forward.
+   Keep `ANCHOR_SUBMISSIONS_ENABLED=false` through verification. Restore the prior
+   write setting only after the API, worker heartbeat and Receiver binding checks pass.
+3. Only for an abandoned setup **before activation**, with no mainnet work, may
+   the pre-mainnet images be restored. Follow the two-stage retirement procedure
+   if a worker was provisioned. Omit `CRE_CHAIN_ID` and `ANCHOR_SUBMISSION_CHAIN_ID`
+   from the old API, explicitly disable writes and verify the rendered deployment
+   keeps the old chain worker off. Stop if those conditions cannot be met.
 
 ### Receiver binding during cutover
 
@@ -69,7 +90,8 @@ suites create login roles. It never needs a deployment platform.
 
 ## Rolling back
 
-1. Redeploy the previous release's images. Its migrate step runs first and must print
+1. For BSC, apply the [mainnet rollback checks](#bsc-mainnet-rollback) first.
+   Redeploy only the compatible target images. The migrate step must print
    `No migrations to apply` — anything else means the database is not the one the drill checked.
    Stop there.
 2. Check the stack from outside: `./scripts/ops/verify-deployment.sh <base-url>`.

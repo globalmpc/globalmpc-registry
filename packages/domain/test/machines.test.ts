@@ -192,32 +192,32 @@ describe("Chain transaction — included is not success", () => {
     expect(toConfirmed.sort()).toEqual(["included", "submitted"]);
   });
 
-  it("a Safe proposal is not a submission: it confirms only after execution is tracked", () => {
-    expect(canTransition(chainTransactionMachine, "proposed", "confirmed")).toBe(false);
-    expect(canTransition(chainTransactionMachine, "proposed", "submitted")).toBe(true);
+  it.each(["proposed", "signed", "replaced", "reorged"] as const)("keeps historical %s outside CRE delivery", (state) => {
+    expect(CHAIN_TX_STATES).not.toContain(state);
   });
 
-  it("confirmed can be reorged too", () => {
-    expect(canTransition(chainTransactionMachine, "confirmed", "reorged")).toBe(true);
+  it.each(["included", "confirmed"] as const)("reconciles a re-mined revert from %s", state => {
+    expect(canTransition(chainTransactionMachine, state, "reverted")).toBe(false);
+    expect(canTransition(chainTransactionMachine, state, "reconciliation_required")).toBe(true);
   });
 
-  it("reorg goes to resubmission or reconciliation", () => {
-    expect(canTransition(chainTransactionMachine, "reorged", "submitted")).toBe(true);
-    expect(canTransition(chainTransactionMachine, "reorged", "reconciliation_required")).toBe(
-      true,
-    );
+  it("requires operator intervention for invalid batches and exhausted attempts", () => {
+    expect(canTransition(chainTransactionMachine, "created", "failed")).toBe(false);
+    expect(canTransition(chainTransactionMachine, "created", "reconciliation_required")).toBe(true);
   });
+
+  it.each(["dropped", "reverted", "failed", "reconciliation_required"] as const)(
+    "only leaves %s through explicit resubmission", state => {
+      expect(chainTransactionMachine.transitions[state]).toEqual(["created"]);
+    },
+  );
 
   // Every move the anchor worker and the API resubmission route write (anchor-submitter.ts,
   // anchor-state.ts trackTransaction, routes/registry.ts). The table is documentation; this list
   // keeps it from drifting from the code again.
   it.each([
-    ["created", "submitted", "EOA send, or an earlier attempt's hash recovered from chain"],
-    ["created", "proposed", "Safe proposal uploaded"],
-    ["created", "failed", "no batch, or the attempt cap"],
+    ["created", "submitted", "CRE delivery recovered from the Receiver"],
     ["created", "reconciliation_required", "on chain with another root or an unfound transaction"],
-    ["proposed", "submitted", "executed on the Safe"],
-    ["proposed", "failed", "rejected or replaced on the Safe"],
     ["submitted", "included", "mined, short of depth or finality"],
     ["submitted", "confirmed", "first observation already deep and final"],
     ["submitted", "reverted", "receipt reverted"],
@@ -225,12 +225,12 @@ describe("Chain transaction — included is not success", () => {
     ["submitted", "failed", "no hash recorded"],
     ["submitted", "reconciliation_required", "receipt_without_root_submitted"],
     ["included", "confirmed", "depth and finality met"],
-    ["included", "submitted", "back in the mempool, or following another transaction"],
-    ["included", "reverted", "receipt reverted"],
+    ["included", "submitted", "back in the mempool"],
+    ["included", "failed", "missing hash"],
     ["included", "reconciliation_required", "block disappeared, or no RootSubmitted"],
     ["confirmed", "included", "re-observed short of depth or finality"],
-    ["confirmed", "submitted", "back in the mempool, or following during the reorg watch"],
-    ["confirmed", "reverted", "re-mined and reverted"],
+    ["confirmed", "submitted", "back in the mempool"],
+    ["confirmed", "failed", "missing hash"],
     ["confirmed", "reconciliation_required", "block disappeared, or no RootSubmitted"],
     ["reverted", "created", "resubmitted by a person"],
     ["dropped", "created", "resubmitted by a person"],
@@ -240,9 +240,11 @@ describe("Chain transaction — included is not success", () => {
     expect(canTransition(chainTransactionMachine, from, to)).toBe(true);
   });
 
-  it("has every state of chain.transaction_state, including proposed", () => {
-    expect(CHAIN_TX_STATES).toContain("proposed");
-    expect(CHAIN_TX_STATES).toHaveLength(12);
+  it("lists all CRE delivery states", () => {
+    expect(CHAIN_TX_STATES).toEqual([
+      "created", "submitted", "included", "confirmed", "reverted",
+      "dropped", "failed", "reconciliation_required",
+    ]);
   });
 });
 

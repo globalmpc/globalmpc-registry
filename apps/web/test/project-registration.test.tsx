@@ -277,7 +277,7 @@ it("renders chain states distinctly, resubmits manually, and refreshes the batch
     "confirmed",
     "included",
     "submitted",
-    "proposed",
+    "reverted",
     "failed",
     "created",
   ].map((confirmationState, i) => ({
@@ -290,27 +290,9 @@ it("renders chain states distinctly, resubmits manually, and refreshes the batch
     attempts: 1,
     reorgCount: i % 2,
     lastError: i === 4 ? "Reverted" : null,
-    needsAttention: i === 4,
-    proposal:
-      i === 3
-        ? { safeAddress: "0xsafe", calldataHash: "0xdata123456789abc" }
-        : null,
-    chainId: 97,
-    moveRequest:
-      i === 4
-        ? {
-            toChainId: 56,
-            requestedAt: "2026-01-01T00:00:00.000Z",
-            lastCheckedAt: "2026-01-01T00:01:00.000Z",
-            waitReason: "open_send",
-          }
-        : i === 5
-          ? { toChainId: 56, requestedAt: "2026-01-01T00:00:00.000Z", lastCheckedAt: null, waitReason: null }
-          : null,
-    moveRefusal:
-      i === 2
-        ? { toChainId: 56, reason: "batch_on_chain", result: "reconciled_from_chain", refusedAt: "2026-01-01T00:00:00.000Z" }
-        : null,
+    chainId: i === 3 ? 97 : 56,
+    needsAttention: i === 4 || i === 3,
+    retryStatus: i === 4 ? "available" : i === 3 ? "wrong_chain" : "not_applicable",
   }));
   let fail = false;
   const calls = mockHttp({
@@ -323,20 +305,8 @@ it("renders chain states distinctly, resubmits manually, and refreshes the batch
   render(<Anchors />);
   await screen.findByTestId("anchor-table");
   expect(screen.getByText("Not confirmed yet")).toBeTruthy();
-  expect(screen.getByTestId("safe-proposal")).toBeTruthy();
-  // A requested move reads as pending on the old chain, not as moved.
-  expect(screen.getByTestId("anchor-move-41234567").textContent).toContain(
-    "Move to chain 56 requested",
-  );
-  expect(screen.getByTestId("anchor-move-41234567").textContent).toContain(
-    "waiting: a send is still open on chain 97",
-  );
-  expect(screen.getByTestId("anchor-move-51234567").textContent).toContain(
-    "the chain 97 worker has not checked it yet",
-  );
-  expect(screen.getByTestId("anchor-move-refused-21234567").textContent).toBe(
-    "Move to chain 56 refused: the batch is already on chain 97",
-  );
+  expect(screen.getByText("Retry requires chain 97.")).toBeTruthy();
+  expect(screen.queryByTestId("resubmit-31234567")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Resubmit" }));
   await waitFor(() =>
     expect(calls.filter((c) => c.method === "GET")).toHaveLength(2),

@@ -403,6 +403,7 @@ describeDb("Governance — on-chain snapshot", () => {
     chainId: 31337,
     confirmationDepth: 12,
     headBlockNumber: async () => 1000,
+    finalizedBlockNumber: async () => 995,
     readBalance: async ({ walletAddress }: { walletAddress: string }) => {
       reads.push(walletAddress);
       return balances.get(walletAddress) ?? 5n;
@@ -525,6 +526,55 @@ describeDb("Governance — on-chain snapshot", () => {
       return row;
     };
 
+    it("requires the original chain for new weights and preserves a pinned vote across failover", async () => {
+      const id = (await openVoting({})).json().id;
+      const token = await signIn(app, await addGovernanceAccount(fx, "project_member"));
+      const count = reads.length;
+      try {
+        chain.chainId = 56;
+        const refused = await vote(id, token, "for");
+        expect(refused.json().code).toBe("VOTE_WEIGHT_UNAVAILABLE");
+        expect(reads).toHaveLength(count);
+        chain.chainId = 31337;
+        expect((await vote(id, token, "for")).statusCode).toBe(200);
+        chain.chainId = 56;
+        expect((await vote(id, token, "against")).statusCode).toBe(200);
+        expect(reads).toHaveLength(count + 1);
+      } finally {
+        chain.chainId = 31337;
+      }
+    });
+
+    it("refuses manual weight against an on-chain denominator missing its snapshot", async () => {
+      const source = (await openVoting({})).json().id;
+      const token = await signIn(app, await addGovernanceAccount(fx, "project_member"));
+      const [copy] = await fx.sql`
+        INSERT INTO core.governance_proposals (
+          id, space, proposal_type, title, rationale, proposer_subject_id, quorum_numerator, quorum_denominator,
+          threshold_numerator, threshold_denominator, eligible_weight, eligible_weight_source, state, voting_opens_at, conflict_disclosure, execution_mode
+        )
+        SELECT gen_random_uuid(), space, proposal_type, title, rationale, proposer_subject_id, quorum_numerator, quorum_denominator,
+          threshold_numerator, threshold_denominator, eligible_weight, eligible_weight_source, state, voting_opens_at, conflict_disclosure, execution_mode
+        FROM core.governance_proposals WHERE id = ${source} RETURNING id
+      `;
+      const response = await app.inject({
+        method: "POST", url: `/api/v1/governance/proposals/${copy!.id}/votes`,
+        headers: { authorization: `Bearer ${token}`, "idempotency-key": idempotencyKey() },
+        payload: { choice: "for", weight: "1000000" },
+      });
+      expect(response.json().code).toBe("VOTE_WEIGHT_UNAVAILABLE");
+    });
+
+    it("cannot consume snapshot weight with an active wallet on a different chain", async () => {
+      const account = await addGovernanceAccount(fx, "project_member");
+      const token = await signIn(app, account);
+      const id = (await openVoting({})).json().id;
+      await fx.sql`UPDATE core.wallet_identities SET chain_id = 97 WHERE wallet_address = ${account.address}`;
+      const count = reads.length;
+      expect((await vote(id, token, "for")).json().code).toBe("GOVERNANCE_WALLET_REQUIRED");
+      expect(reads).toHaveLength(count);
+    });
+
     it("refuses a voter with no signing wallet rather than counting zero", async () => {
       const opened = await openVoting({});
       const walletless = await addGovernanceAccount(fx, "project_member");
@@ -634,11 +684,36 @@ describeDb("Governance — on-chain snapshot", () => {
     });
   });
 
+  it("caps voting at finality and refuses unavailable finality without a manual fallback", async () => {
+    const previous = chain.finalizedBlockNumber;
+    try {
+      chain.finalizedBlockNumber = async () => 980;
+      expect((await openVoting({})).json().snapshotBlock).toBe("980");
+      chain.finalizedBlockNumber = async () => { throw new Error("private provider"); };
+      const refused = await openVoting({ eligibleWeight: "42" });
+      expect(refused.json().code).toBe("ELIGIBLE_WEIGHT_UNAVAILABLE");
+      expect(refused.body).not.toContain("private provider");
+    } finally {
+      chain.finalizedBlockNumber = previous;
+    }
+  });
+
+  it("cannot open a manual vote when the token snapshot would be block zero", async () => {
+    try {
+      chain.confirmationDepth = 1000;
+      const response = await openVoting({ eligibleWeight: "42" });
+      expect(response.json().code).toBe("ELIGIBLE_WEIGHT_UNAVAILABLE");
+    } finally {
+      chain.confirmationDepth = 12;
+    }
+  });
+
   it("cannot open voting when total supply cannot be read", async () => {
     totalSupplyFails = true;
     try {
       const response = await openVoting({});
 
+      expect(response.body).not.toContain("archive node required");
       // Reading a lookup failure as 0 makes quorum always pass.
       expect(response.statusCode).toBe(422);
       expect(response.json().code).toBe("ELIGIBLE_WEIGHT_UNAVAILABLE");

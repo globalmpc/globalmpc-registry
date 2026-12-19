@@ -76,7 +76,7 @@ say "2. Worker profiles"
 say "   Basis: while alive, a worker leaves signals in core.worker_heartbeats,"
 say "   which appear in /metrics as mpc_worker_seconds_since_heartbeat."
 say "   A worker that never signalled has no row at all — emitting 0 would mean"
-say "   'just seen', so nothing is emitted. No row means that profile is off."
+say "   'just seen', so nothing is emitted. Only explicit anchor retirement skips the check."
 
 metrics_file="$(mktemp)"
 trap 'rm -f "$metrics_file"' EXIT
@@ -92,7 +92,15 @@ if [[ "$metrics_status" == 5?? ]]; then
 elif [[ -z "$metrics" ]]; then
   dunno "Could not read /metrics (HTTP $metrics_status) — $(unreadable_reason "$metrics_status"). Check the workers in the console"
 else
+  anchor_expected="$(grep -F 'mpc_worker_expected{state="anchor"}' <<<"$metrics" || true)"
   for kind in anchor scan outbox; do
+    if [[ "$kind" == anchor && "$anchor_expected" == 'mpc_worker_expected{state="anchor"} 0' ]]; then
+      ok "anchor worker intentionally disabled"
+      continue
+    fi
+    if [[ "$kind" == anchor ]] && grep -Fxq 'mpc_worker_binding_unavailable{state="anchor"} 1' <<<"$metrics"; then
+      bad "CRE Receiver binding unavailable — queued batches cannot be delivered"
+    fi
     line="$(printf '%s\n' "$metrics" | grep -E "mpc_worker_seconds_since_heartbeat\{state=\"$kind\"\}" || true)"
     if [[ -z "$line" ]]; then
       case "$kind" in

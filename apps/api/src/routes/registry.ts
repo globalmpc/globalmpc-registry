@@ -6,8 +6,9 @@ import type postgres from "postgres";
 import { z } from "zod";
 import { withActor } from "@mpc/db";
 import { hashProjection, verifyMerkleProof, type Hex } from "@mpc/canonical";
-import { checkPublishable, isPublicField, sameChainEnvironment } from "@mpc/domain";
+import { checkPublishable, isPublicField } from "@mpc/domain";
 import {
+  anchorBatchResubmission,
   administratorDraftEligibility,
   administratorPublicKey,
   ADMINISTRATOR_PUBLICATION_POLICY,
@@ -82,6 +83,13 @@ import {
  * otherwise vanish from the screen without a trace.
  */
 const ANCHOR_BATCH_LIST_LIMIT = 100;
+const RESUBMITTABLE = ["dropped", "reconciliation_required", "failed", "reverted"];
+
+function retryStatus(state: string | null, chainId: number | null, config: AppConfig) {
+  if (!RESUBMITTABLE.includes(state ?? "")) return "not_applicable";
+  if (!config.anchorSubmissionsEnabled) return "disabled";
+  return chainId === config.anchorChainId ? "available" : "wrong_chain";
+}
 
 /** One wording for a taken key, whoever holds it. */
 const REGISTRY_KEY_TAKEN_MESSAGE = "This public key belongs to another subject";
@@ -705,53 +713,27 @@ export async function registerRegistryRoutes(
           submitted_at: Date | null;
           confirmed_at: Date | null;
           reorg_count: string;
-          proposal_safe_address: string | null;
-          proposal_calldata_hash: string | null;
-          proposal_state: string | null;
-          proposal_created_at: Date | null;
-          move_to_chain_id: number | null;
-          move_requested_at: Date | null;
-          move_checked_at: Date | null;
-          move_wait_reason: string | null;
-          last_move_command: string | null;
-          last_move_at: Date | null;
-          last_move_reason: string | null;
-          last_move_detail: { toChainId?: unknown; result?: unknown } | null;
         }[]
       >`
+        WITH recent AS (
+          SELECT * FROM chain.anchor_batches
+          ORDER BY created_at DESC, id DESC LIMIT ${ANCHOR_BATCH_LIST_LIMIT + 1}
+        ), latest AS (
+          SELECT DISTINCT ON (t.batch_id) t.*
+          FROM chain.transactions t JOIN recent b ON b.id = t.batch_id
+          ORDER BY t.batch_id, t.created_at DESC, t.id DESC
+        )
         SELECT b.id, b.batch_id, b.merkle_root, b.manifest_hash, b.record_count,
                b.created_at, t.chain_id, t.state, t.tx_hash, t.block_number,
                t.confirmations, t.attempts, t.last_error, t.submitted_at,
                t.confirmed_at,
-               (SELECT count(*) FROM chain.reorg_events r WHERE r.transaction_id = t.id)
-                 AS reorg_count,
-               p.safe_address AS proposal_safe_address,
-               p.calldata_hash AS proposal_calldata_hash,
-               p.state AS proposal_state,
-               p.created_at AS proposal_created_at,
-               t.move_to_chain_id, t.move_requested_at, t.move_checked_at, t.move_wait_reason,
-               last_move.command AS last_move_command, last_move.occurred_at AS last_move_at,
-               last_move.reason AS last_move_reason, last_move.detail AS last_move_detail
-        FROM chain.anchor_batches b
-        LEFT JOIN chain.transactions t ON t.batch_id = b.id
-        LEFT JOIN chain.anchor_proposals p
-          ON p.transaction_id = t.id AND p.state = 'proposed'
-        -- The batch's latest resubmit or move outcome; shown only when the worker refused the
-        -- move, so a refusal stays visible until a person resubmits again (audit_events_resource_idx).
-        LEFT JOIN LATERAL (
-          SELECT e.command, e.occurred_at, e.reason, e.detail
-          FROM audit.events e
-          WHERE e.resource_type = 'anchor_batch' AND e.resource_id = b.id
-            AND e.command IN (
-              'anchor.batch.resubmit_requested',
-              'anchor.batch.chain_moved',
-              'anchor.batch.chain_move_refused'
-            )
-          ORDER BY e.occurred_at DESC, e.id DESC
-          LIMIT 1
-        ) last_move ON true
+               (SELECT count(*) FROM chain.reorg_events r
+                JOIN chain.transactions history ON history.id = r.transaction_id
+                WHERE history.batch_id = b.id)
+                 AS reorg_count
+        FROM recent b
+        LEFT JOIN latest t ON t.batch_id = b.id
         ORDER BY b.created_at DESC, b.id DESC
-        LIMIT ${ANCHOR_BATCH_LIST_LIMIT + 1}
       `,
     );
     const window = capRows(rows, ANCHOR_BATCH_LIST_LIMIT);
@@ -778,19 +760,8 @@ export async function registerRegistryRoutes(
         confirmedAt: row.confirmed_at?.toISOString() ?? null,
         reorgCount: Number(row.reorg_count),
         // Flags states that do not resolve on their own. A person must intervene.
-        needsAttention: ["failed", "reverted", "dropped", "reconciliation_required"].includes(
-          row.state ?? "",
-        ),
-        proposal: row.proposal_safe_address
-          ? {
-              safeAddress: row.proposal_safe_address,
-              calldataHash: row.proposal_calldata_hash!,
-              state: row.proposal_state!,
-              createdAt: row.proposal_created_at!.toISOString(),
-            }
-          : null,
-        moveRequest: moveRequestOf(row),
-        moveRefusal: moveRefusalOf(row),
+        needsAttention: RESUBMITTABLE.includes(row.state ?? ""),
+        retryStatus: retryStatus(row.state, row.chain_id, config),
       })),
       requestId,
       asOf,
@@ -830,16 +801,15 @@ export async function registerRegistryRoutes(
       const { requestId, asOf, correlationId } = request.context;
       const requestHash = hashRequest(request);
 
-      return withActor(sql, actor, (tx) =>
+      const outcome = await withActor(sql, actor, (tx) =>
         withIdempotency(tx, idempotencyKey, requestHash, async () => {
           const [transaction] = await tx<
             StuckTransaction[]
           >`
-            SELECT t.id, t.state, t.attempts, t.batch_id, t.chain_id, t.move_to_chain_id,
-                   t.move_requested_at, t.move_checked_at, t.move_wait_reason
+            SELECT t.id, t.state, t.attempts, t.chain_id, t.tx_hash, t.contract_address
             FROM chain.transactions t
             WHERE t.batch_id = ${request.params.batchId}
-            ORDER BY t.created_at DESC
+            ORDER BY t.created_at DESC, t.id DESC
             FOR UPDATE
             LIMIT 1
           `;
@@ -848,7 +818,6 @@ export async function registerRegistryRoutes(
 
           // Does not roll back in-flight work. Resetting submitted/included to created would forget
           // a transaction already on chain and post the same root again.
-          const RESUBMITTABLE = ["dropped", "reconciliation_required", "failed", "reverted"];
           if (!RESUBMITTABLE.includes(transaction.state)) {
             throw conflict("ANCHOR_NOT_RESUBMITTABLE", "This state is not eligible for resubmission", {
               currentState: transaction.state,
@@ -856,127 +825,25 @@ export async function registerRegistryRoutes(
             });
           }
 
-          // Workers claim only their own CHAIN_ID's rows, so a reset left on another chain would
-          // be reported as resubmitted while no worker ever sends it. Nor can this deployment
-          // move the row: once moved, only the new chain's worker looks at it, so the root must
-          // provably not be on the old chain, and only the old contract can say so — any holder
-          // of its submitter role (the Safe, another signer) could have stored the batch there
-          // without a trace in this database. So it records a request (0105) that the old
-          // chain's worker carries out once nothing of the row is in flight there: it resets the
-          // row onto the requested chain if the old contract lacks the batch, or drops the
-          // request and reconciles the batch it found.
-          const fromChainId = transaction.chain_id;
-          if (fromChainId !== config.anchorChainId) {
-            if (config.anchorChainId !== config.chainId) {
-              throw conflict("ANCHOR_CHAIN_MOVE_BLOCKED", "CRE batch submission does not move historical batches between chains");
-            }
-            // A testnet deployment must not move a mainnet batch, nor the reverse: the record
-            // would claim an anchor on a network of another standing. The old chain's worker checks
-            // the same rule again before it moves anything (`processChainMoves`).
-            if (!sameChainEnvironment(fromChainId, config.anchorChainId)) {
-              throw conflict(
-                "ANCHOR_CHAIN_MOVE_BLOCKED",
-                "This batch was recorded on a network of another environment (mainnet/testnet)",
-                {
-                  reason: "cross_environment",
-                  transactionChainId: fromChainId,
-                  currentChainId: config.anchorChainId,
-                },
-              );
-            }
-
-            // Another transaction for the same batch has (or may get) an anchor of its own; the
-            // move could only collide with it.
-            const [other] = await tx<{ exists: boolean }[]>`
-              SELECT EXISTS (
-                SELECT 1 FROM chain.transactions
-                WHERE id <> ${transaction.id} AND batch_id = ${transaction.batch_id}
-              ) AS exists
-            `;
-            if (other!.exists) {
-              throw conflict(
-                "ANCHOR_CHAIN_MOVE_BLOCKED",
-                "This batch has another transaction; resolve it on its own chain",
-                {
-                  reason: "other_transaction",
-                  transactionChainId: fromChainId,
-                  currentChainId: config.anchorChainId,
-                },
-              );
-            }
-
-            const moveResponse = (requested: Parameters<typeof moveRequestOf>[0]) => ({
-              id: request.params.batchId,
-              confirmationState: transaction.state,
-              previousState: transaction.state,
-              attempts: transaction.attempts,
-              moveRequest: moveRequestOf(requested),
-              requestId,
-              asOf,
-            });
-
-            // Asking again for the same chain changes nothing: the request stands, with what the
-            // old chain's worker last saw of it. Touching the row (`updated_at`) would void the
-            // check that worker may be part way through — it moves a row only if the row is
-            // exactly as it checked it — and a repeated click is not a new decision to audit.
-            if (transaction.move_to_chain_id === config.anchorChainId) {
-              return moveResponse(transaction);
-            }
-
-            // Asking for a different chain replaces the request, starts its wait afresh, and the
-            // audit records the target it replaced.
-            const [requested] = await tx<
-              { move_requested_at: Date; move_checked_at: Date | null; move_wait_reason: string | null }[]
-            >`
-              UPDATE chain.transactions
-              SET move_to_chain_id = ${config.anchorChainId}, move_requested_at = now(),
-                  move_checked_at = NULL, move_wait_reason = NULL, updated_at = now()
-              WHERE id = ${transaction.id}
-              RETURNING move_requested_at, move_checked_at, move_wait_reason
-            `;
-
-            await recordAudit(tx, {
-              effectiveRole,
-              session,
-              command: "anchor.batch.resubmit_requested",
-              resourceType: "anchor_batch",
-              resourceId: request.params.batchId,
-              reason: "chain_move_requested",
-              correlationId,
-              requestIp: request.clientIp,
-              detail: {
-                fromChainId,
-                toChainId: config.anchorChainId,
-                state: transaction.state,
-                ...(transaction.move_to_chain_id === null
-                  ? {}
-                  : { replacedToChainId: transaction.move_to_chain_id }),
-              },
-            });
-
-            return moveResponse({ move_to_chain_id: config.anchorChainId, ...requested! });
+          if (transaction.chain_id !== config.anchorChainId) {
+            throw conflict("ANCHOR_CHAIN_MOVE_BLOCKED", "CRE retries must use the original chain");
           }
-
-          // Resets the attempt count to 0. A person checked the cause and decided, so the
-          // previous attempts' cap is not inherited. The contract goes with the hash it was
-          // recorded for. A CRE retry keeps that Receiver until the worker verifies any cutover.
-          // Its failed-search timing also starts
-          // fresh, including historical terminal rows that retained an old schedule. A pending
-          // request to move to another chain is withdrawn: the row is resubmitted where it is.
-          // The old chain's worker carries out a move with this same reset, onto the requested
-          // chain.
+          if (transaction.tx_hash && !transaction.contract_address) {
+            throw conflict("ANCHOR_NOT_RESUBMITTABLE", "The original Receiver must be established before retry");
+          }
+          // Clear the retry schedule, but keep the original Receiver until the worker
+          // verifies any cutover and reconciles the commitment on chain.
           await tx`
             UPDATE chain.transactions
             SET state = 'created', attempts = 0,
                 tx_hash = NULL,
-                contract_address = CASE WHEN ${config.anchorChainId !== config.chainId} THEN contract_address ELSE NULL END,
-                block_number = NULL, block_hash = NULL,
+                block_number = NULL, block_hash = NULL, gas_used = NULL, effective_gas_price = NULL,
                 confirmations = 0, confirmed_at = NULL, submitted_at = NULL,
                 chain_search_failed_since = NULL, retry_after = NULL,
-                cre_lookup_hash = NULL, cre_lookup_until = NULL, cre_next_attempt_at = NULL,
-                cre_retry_requested = ${config.anchorChainId !== config.chainId} AND contract_address IS NOT NULL,
-                move_to_chain_id = NULL, move_requested_at = NULL,
-                move_checked_at = NULL, move_wait_reason = NULL,
+                cre_lookup_hash = NULL, cre_lookup_until = NULL,
+                -- A manual retry may reconcile immediately, but cannot race a valid report.
+                cre_next_attempt_at = greatest(cre_next_attempt_at, now()),
+                cre_retry_requested = contract_address IS NOT NULL,
                 last_error = ${`resubmitted_from_${transaction.state}`},
                 updated_at = now()
             WHERE id = ${transaction.id}
@@ -993,9 +860,7 @@ export async function registerRegistryRoutes(
             requestIp: request.clientIp,
             detail: {
               previousAttempts: transaction.attempts,
-              ...(transaction.move_to_chain_id === null
-                ? {}
-                : { withdrawnMoveToChainId: transaction.move_to_chain_id }),
+              previousTransactionHash: transaction.tx_hash,
             },
           });
 
@@ -1004,65 +869,24 @@ export async function registerRegistryRoutes(
             confirmationState: "created",
             previousState: transaction.state,
             attempts: 0,
-            moveRequest: null,
             requestId,
             asOf,
           };
         }),
       );
+      // Replays use the original outcome and response metadata, even across API revisions.
+      return { ...anchorBatchResubmission.parse(outcome), requestId: outcome.requestId, asOf: outcome.asOf };
     },
   );
 }
 
 interface StuckTransaction {
+  readonly contract_address: string | null;
+  readonly tx_hash: string | null;
   readonly id: string;
   readonly state: string;
   readonly attempts: number;
-  readonly batch_id: string;
   readonly chain_id: number;
-  readonly move_to_chain_id: number | null;
-  readonly move_requested_at: Date | null;
-  readonly move_checked_at: Date | null;
-  readonly move_wait_reason: string | null;
-}
-
-function moveRequestOf(row: {
-  move_to_chain_id: number | null;
-  move_requested_at: Date | null;
-  move_checked_at: Date | null;
-  move_wait_reason: string | null;
-}): {
-  toChainId: number;
-  requestedAt: string;
-  lastCheckedAt: string | null;
-  waitReason: string | null;
-} | null {
-  return row.move_to_chain_id === null || row.move_requested_at === null
-    ? null
-    : {
-        toChainId: row.move_to_chain_id,
-        requestedAt: row.move_requested_at.toISOString(),
-        lastCheckedAt: row.move_checked_at?.toISOString() ?? null,
-        waitReason: row.move_wait_reason,
-      };
-}
-
-/** The old chain's worker refused the batch's last requested move (its audit event). */
-function moveRefusalOf(row: {
-  last_move_command: string | null;
-  last_move_at: Date | null;
-  last_move_reason: string | null;
-  last_move_detail: { toChainId?: unknown; result?: unknown } | null;
-}): { toChainId: number | null; reason: string; result: string | null; refusedAt: string } | null {
-  if (row.last_move_command !== "anchor.batch.chain_move_refused") return null;
-  if (row.last_move_at === null || row.last_move_reason === null) return null;
-  const detail = row.last_move_detail ?? {};
-  return {
-    toChainId: typeof detail.toChainId === "number" ? detail.toChainId : null,
-    reason: row.last_move_reason,
-    result: typeof detail.result === "string" ? detail.result : null,
-    refusedAt: row.last_move_at.toISOString(),
-  };
 }
 
 function assertDraftStillPublishable(

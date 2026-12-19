@@ -1,0 +1,12 @@
+{
+  "schedule": "",
+  "chainName": "binance_smart_chain-mainnet",
+  "chainId": "56",
+  "receiver": "REPLACE_WITH_BSC_MAINNET_PROXY",
+  "workflowEpoch": "1",
+  "anchorTriggerSigner": "REPLACE_WITH_PRODUCTION_TRIGGER_ADDRESS",
+  "batchLookupUrl": "https://REPLACE_WITH_REGISTRY_HOST/api/v1/public/cre-batches",
+  "ttlSeconds": "300",
+  "gasLimit": "500000",
+  "allowLocalHttp": false
+}

@@ -14,3 +14,11 @@ dev:
     workflow-path: ./src/main.ts
     config-path: ./config.dev.json
     secrets-path: ./secrets.yaml
+
+production:
+  user-workflow:
+    workflow-name: registry-batches-mainnet
+    deployment-registry: private
+  workflow-artifacts:
+    workflow-path: ./src/main.ts
+    config-path: ./config.production.json
