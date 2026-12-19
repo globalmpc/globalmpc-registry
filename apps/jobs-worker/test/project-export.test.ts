@@ -166,8 +166,10 @@ describeDb("export build", () => {
     `;
     await sql`INSERT INTO chain.anchor_batch_leaves (batch_id, leaf_hash, entry_version_id, leaf_index)
               VALUES (${batch}, ${leaf}, ${versionId}, 0), (${batch}, ${sibling}, ${other}, 1)`;
+    const [older, latest] = [randomUUID(), randomUUID()].sort();
     await sql`INSERT INTO chain.transactions (id, batch_id, intent_key, chain_id, state, tx_hash, block_number, block_hash)
-              VALUES (${randomUUID()}, ${batch}, ${`anchor:${batch}`}, 31337, 'confirmed', ${randomHex32()}, 42, ${randomHex32()})`;
+              VALUES (${older!}, ${batch}, ${randomUUID()}, 97, 'failed', NULL, NULL, NULL),
+                     (${latest!}, ${batch}, ${`anchor:${batch}`}, 31337, 'confirmed', ${randomHex32()}, 42, ${randomHex32()})`;
   });
 
   afterAll(async () => {

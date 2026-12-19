@@ -133,6 +133,8 @@ function requestAnchorCommitment(nodeRuntime: NodeRuntime<Config>, batchId: stri
 export function onAnchor(runtime: Runtime<Config>, payload: HTTPPayload | undefined): string {
   const config = validateConfig(runtime.config);
   const { batchId, lookupToken } = parseAnchorInput(payload?.input, config);
+  // Lookup and consensus consume the report lifetime reserved by the worker.
+  const observedAt = BigInt(Math.floor(runtime.now().getTime() / 1000));
   let canonical: string;
   try {
     canonical = runtime.runInNodeMode(requestAnchorCommitment, consensusIdenticalAggregation<string>())(batchId, lookupToken).result();
@@ -140,7 +142,8 @@ export function onAnchor(runtime: Runtime<Config>, payload: HTTPPayload | undefi
     throw redact(error, ERRORS.consensus);
   }
   const batch = parseAnchorCommitment(canonical, batchId);
-  const observedAt = BigInt(Math.floor(runtime.now().getTime() / 1000));
+  const now = BigInt(Math.floor(runtime.now().getTime() / 1000));
+  if (now < observedAt || now >= observedAt + BigInt(config.ttlSeconds)) throw new WorkflowError(ERRORS.lifetime);
   return deliver(runtime, config, encodeAnchorCommitment(batch, config, observedAt));
 }
 

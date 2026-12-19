@@ -1,0 +1,46 @@
+{
+  "chainId": 56,
+  "blockNumber": "140056532",
+  "blockHash": "0x20854383c81d789371865f471cd4f32c08a9e842ba7d5466dcfc7fd849c53c6e",
+  "finalized": true,
+  "admin": "0xDC1c1c31000E5424fb186e1763298Eb1465aF111",
+  "upgrader": "0x962EB2200BD792EE5de8F59D5284fECda902d113",
+  "pauser": "0xA735d91dF8127118C44b5649f94799e2D9141D23",
+  "forwarder": "0x76c9cf548b4179F8901cda1f8623568b58215E62",
+  "implementation": "0x6D74fA4790e9601322ed78fc7C8f45C14Ca928db",
+  "proxy": "0x302B23F11Afc3B20CE91396fc18C50d8851151Ba",
+  "workflowEpoch": "1",
+  "workflowConfigured": true,
+  "workflowId": "0x00325f94e0065c6f6d4e7d4a4a80dfa99c2b554d9247f93db75c30e135e13e36",
+  "workflowOwner": "0xdb06B0754Db2c24d5Fd6e7a646869476eeBF02aF",
+  "workflowName": "registry-batches-mainnet",
+  "registry": "private",
+  "triggerSigner": "0x1EA803fF6220c1fccFC5259dD2fef25E85465CAd",
+  "batchLookupUrl": "https://registry.globalmpc.tech/api/v1/public/cre-batches",
+  "liveCREExecutionVerified": false,
+  "runtimeHashes": {
+    "0x302B23F11Afc3B20CE91396fc18C50d8851151Ba": "0xe40314a2c5743a638367b1f9c32a6cd8c626dc4b7bed49598f6b3f560a897a56",
+    "0x6D74fA4790e9601322ed78fc7C8f45C14Ca928db": "0xf5a01a012a47e4f429f89de50fd6fa867105bf1a681385bb288aac2393205ad0"
+  },
+  "maxReportTTL": 3600,
+  "sourceCommit": "b2f533f35c8753bdf2756871080d12476395c762",
+  "transactions": [
+    {
+      "hash": "0xeb27b3e681d455be2e6352f7a0a077b1f41b1fbc5e16b863d7713a53896c2439",
+      "action": "RegistryStatusReceiver",
+      "block": "140056172",
+      "gas": "2736499",
+      "feeWei": "136824950000000"
+    },
+    {
+      "hash": "0x6f6587899365d78543a716238f7cd6ea5e38abcf40adad1e8bd217684a95be3f",
+      "action": "ERC1967Proxy",
+      "block": "140056501",
+      "gas": "335886",
+      "feeWei": "16794300000000"
+    }
+  ],
+  "feeBNB": "0.00015361925",
+  "workflowConfigSha256": "e1068a5d28c257fcbd2e859fe6d4404b37df2142bcd21688e1e99f4113590c40",
+  "workflowBinaryHash": "0864e950c4d44ba73c81b67bb5c07cd6daf2f8399af8f203d3c36faf3b67b6c9"
+}

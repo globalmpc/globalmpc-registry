@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Secret reference resolution and object storage configuration for the MPC dApp.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./dev-keys": "./src/dev-keys.ts"
   },
   "scripts": {
     "test": "vitest run",

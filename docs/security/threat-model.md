@@ -16,7 +16,7 @@ In priority order. Further down, losses become recoverable.
 
 | # | Asset | What collapses if lost | Recoverable |
 |---|---|---|---|
-| A1 | **Anchor signer private key** | Arbitrary roots can be put on chain in our name. What is already on chain cannot be undone | No (past submissions remain even after key rotation) |
+| A1 | **CRE HTTP trigger key** | Unauthorized workflow requests | Rotate the authorized signer |
 | A2 | **Irreversibility of what has been published** | A fact once published is not withdrawn (spec 05 §5.7) | No |
 | A3 | **Original evidence** (contracts, possibly personal data) | Jurisdiction and personal-data violations. OD-17 and OD-18 unresolved | No |
 | A4 | **Integrity of the audit record** | "Who did what" cannot be answered. There is no audit | No (append-only) |
@@ -72,28 +72,15 @@ of those functions are the entire public boundary.
 
 Divided by `STRIDE`, but **only those that actually apply to this system** are listed.
 
-### T1 · Anchor signer key theft (Elevation / Tampering) — A1
+### T1 · CRE HTTP trigger key theft (Elevation / Tampering) — A1
 
 **How it happens:** worker container environment exposure · access to the deployment platform ·
 log leakage.
 
 **Blocked now**
 
-- The spend cap `ANCHOR_DAILY_SPEND_CAP_WEI` (no default; startup refuses it unset) gates worker
-  sends against actual receipts and open reservations. Gas has a signed ceiling.
-- The gas cap `ANCHOR_FEE_CAP_GWEI`. Blocks submissions at abnormal prices.
-- The retry cap `ANCHOR_MAX_ATTEMPTS`.
-- Real credentials are supplied at runtime and must not be committed. The local Compose stack
-  injects environment values directly, with explicitly public demo defaults; these values are
-  visible in the container environment and `docker inspect`. Application configuration also
-  supports `file:` and `env:` references when the deployment uses them.
-- The Receiver pauser stops CRE status and batch writes. Existing commitments remain readable.
-  The upgrade authority can nominate a replacement pauser and resume writes. Historical Anchor V1
-  deployments retain their original pause and batch correction controls.
-- An EOA may hold the submitter role only on 31337. Elsewhere the deploy
-  script requires a contract (the Safe), and the worker submits directly only on chains in
-  `ANCHOR_EOA_CHAIN_IDS` (31337 only); on other
-  chains it proposes to the Safe.
+- The trigger key authorizes workflow requests. The workflow checks the frozen batch
+  commitment before delivery. The Receiver checks the forwarder and workflow identity.
 - Shared-chain key checks reject the known committed signing fixtures from configuration and
   test sources as well as the standard anvil accounts. The fixture audit recognizes supported
   literal declarations; it cannot identify every key that could be derived from public data.
@@ -104,12 +91,7 @@ log leakage.
   on its first accepted commitment. Operators can pause, rotate the workflow, and publish a
   corrected commitment under a new batch ID. The Receiver exposes no on-chain revoke or
   supersede operation. Before the permanent lock, an implementation upgrade can change these
-  guarantees. Historical V1 deployments retain their own correction controls.
-- The funding cap **cannot be enforced by code.** Holding only one day's worth in the wallet is a
-  finance and operations procedure (`docs/operations/deployment.md`, "Loss cap for the anchor wallet").
-- Keep the funded wallet within the intended loss budget,
-  disable automatic refills and reconcile receipts and open sends before replenishing. A stolen
-  key can spend the funded balance directly, bypassing every worker admission check.
+  guarantees.
 - The key rotation procedure exists only as a document; there is no drill record.
 
 ### T2 · Public boundary leak (Information Disclosure) — A2 · A3
@@ -264,10 +246,7 @@ not running.
 
 - `included` is not success. Only `confirmed` is success (spec 06 §6.8).
 - `chain.reorg_events` and the reconciliation worker.
-- `ANCHOR_CONFIRMATIONS` uses **the same value on staging as in production** — otherwise reorg
-  handling is not verified.
-- Depth is a block count, not time, so on shared chains a receipt's
-  block must also be at or below the node's `safe` head (`ANCHOR_FINALITY_TAG`) before `confirmed`.
+- On both BSC networks, confirmation requires 12 blocks of depth and a finalized receipt block.
 
 ### T9 · Supply chain (Tampering)
 
@@ -667,7 +646,7 @@ someone else's subject · using a service credential on a person's route.
 | 1 | Jurisdiction of originals undecided | OD-17 — **blocks production** |
 | 2 | Ownership of encryption keys undecided | OD-18 — **blocks production** |
 | 3 | Actual scanner and edge-limit state of the deployed stack unconfirmed | open items on scanner operation and rate limiting |
-| 4 | Wallet funding cap is an operations procedure | `docs/operations/deployment.md`, "Loss cap for the anchor wallet" |
+| 4 | Trigger signer rotation needs a drill | [CRE delivery controls](../operations/deployment.md#cre-delivery-controls) |
 | 5 | Whether credential revocation is published | Excluded by current rules. Raise a new open item if needed |
 | 6 | No public-boundary check for new `SECURITY DEFINER` functions | follow-up candidate |
 | 7 | Egress restriction for notification sinks | follow-up candidate |

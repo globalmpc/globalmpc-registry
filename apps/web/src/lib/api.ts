@@ -1513,39 +1513,11 @@ export async function resubmitAnchorBatch(
   return parse<AnchorBatchResubmission>(response);
 }
 
-/**
- * A pending move of a stuck transaction to another chain. Not a move yet: the row stays on its
- * chain until that chain's worker confirms the old contract lacks the batch.
- */
-export interface AnchorChainMoveRequest {
-  toChainId: number;
-  requestedAt: string;
-  /** When the old chain's worker last looked at it; null before its first look. */
-  lastCheckedAt: string | null;
-  waitReason: string | null;
-}
-
-/** The old chain's worker refused the last requested move. Shown until a person resubmits. */
-export interface AnchorChainMoveRefusal {
-  toChainId: number | null;
-  reason: string;
-  result: string | null;
-  refusedAt: string;
-}
-
 export interface AnchorBatchResubmission {
   id: string;
   confirmationState: string;
   previousState: string;
   attempts: number;
-  moveRequest: AnchorChainMoveRequest | null;
-}
-
-export interface AnchorProposal {
-  safeAddress: string;
-  calldataHash: string;
-  state: string;
-  createdAt: string;
 }
 
 export interface AnchorBatchStatus extends AnchorBatch {
@@ -1560,9 +1532,7 @@ export interface AnchorBatchStatus extends AnchorBatch {
   confirmedAt: string | null;
   reorgCount: number;
   needsAttention: boolean;
-  proposal: AnchorProposal | null;
-  moveRequest: AnchorChainMoveRequest | null;
-  moveRefusal: AnchorChainMoveRefusal | null;
+  retryStatus: "not_applicable" | "disabled" | "wrong_chain" | "available";
 }
 
 /**

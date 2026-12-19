@@ -3,7 +3,8 @@ import type postgres from "postgres";
 import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { recoverMessageAddress, type Hex } from "viem";
 import { afterEach, expect, it, vi } from "vitest";
-import { loadCreAnchorConfig, loadWorkerAnchorConfig } from "../src/anchor-config.js";
+import { checkWorkflowBinding, loadCreAnchorConfig } from "../src/anchor-config.js";
+import { trackTransaction } from "../src/anchor-state.js";
 import { stepCreOnce, type ChainClient } from "../src/anchor-submitter.js";
 import { createCreTrigger, CreTriggerError } from "../src/cre-trigger.js";
 
@@ -14,6 +15,7 @@ const env = {
   CRE_CHAIN_RPC_URL: "https://rpc.example",
   CRE_CHAIN_ID: "97",
   CRE_RECEIVER_ADDRESS: `0x${"12".repeat(20)}`,
+  CRE_WORKFLOW_BINDING: hash("23") + ":1",
   CRE_WORKFLOW_ID: "23".repeat(32),
   CRE_WORKFLOW_EPOCH: "1",
   CRE_TRIGGER_SIGNER_PRIVATE_KEY: privateKey,
@@ -44,19 +46,63 @@ it("supports an alternate Chainlink gateway with the existing gateway as the def
 });
 
 it.each([
-  [{ CRE_CHAIN_ID: "56" }, /Invalid BSC testnet/],
-  [{ CRE_RECEIVER_ADDRESS: `0x${"00".repeat(20)}` }, /Invalid BSC testnet/],
-  [{ CRE_RECEIVER_ADDRESS: "0x12" }, /Invalid BSC testnet/],
+  [{ CRE_CHAIN_ID: "56" }, /Invalid BSC CRE/],
+  [{ CRE_RECEIVER_ADDRESS: `0x${"00".repeat(20)}` }, /Invalid BSC CRE/],
+  [{ CRE_RECEIVER_ADDRESS: "0x12" }, /Invalid BSC CRE/],
   [{ CRE_TRIGGER_SIGNER_PRIVATE_KEY: "0x12" }, /not a valid secp256k1 key/],
   [{ CRE_TRIGGER_SIGNER_PRIVATE_KEY: `0x${Buffer.from(anvilAccountZeroKey).toString("hex")}` }, /public development key/],
   [{ CRE_CHAIN_RPC_URL: "" }, /CRE_CHAIN_RPC_URL/],
 ] satisfies [Partial<Record<keyof typeof env, string>>, RegExp][])("rejects unsafe CRE startup configuration", (override, message) => {
-  expect(() => loadWorkerAnchorConfig({ ...env, ...override, ANCHOR_SUBMISSION_MODE: "cre" })).toThrow(message);
+  expect(() => loadCreAnchorConfig({ ...env, ...override })).toThrow(message);
 });
 
-it("selects CRE only when explicitly configured", () => {
-  expect(loadWorkerAnchorConfig({ ...env, ANCHOR_SUBMISSION_MODE: "cre" })).toMatchObject({ chainId: 97, creTrigger: { receiver: env.CRE_RECEIVER_ADDRESS } });
-  expect(() => loadWorkerAnchorConfig(env)).toThrow(/ANCHOR_CONTRACT_ADDRESS/);
+it.each(["http://rpc.example/private", "plain:http://rpc.example/private", "https://", "invalid"])(
+  "rejects unsafe mainnet RPC settings without exposing the URL",
+  rpc => {
+    expect(() => loadCreAnchorConfig({ ...env, CHAIN_ID: "56", CRE_CHAIN_ID: "56", CRE_CHAIN_RPC_URL: rpc }))
+      .toThrow(/^CRE_CHAIN_RPC_URL must be an HTTPS URL on BSC mainnet$/);
+  },
+);
+
+it.each(["56", "97"])("requires 12 confirmations and finality for CRE on %s", chain => {
+  const config = loadCreAnchorConfig({ ...env, CHAIN_ID: chain, CRE_CHAIN_ID: chain });
+  expect(config.finalityTag).toBe("finalized");
+  const check = (head: number, finalized: number) => trackTransaction({
+    state: "submitted", recordedBlockNumber: null, recordedBlockHash: null,
+    observation: {
+      kind: "receipt", status: "success", blockNumber: 100, blockHash: hash("ab"),
+      gasUsed: 1n, effectiveGasPrice: 1n, l1Fee: 0n, rootSubmissions: [],
+    },
+    headBlockNumber: head, finalizedBlockNumber: finalized, confirmationDepth: config.confirmationDepth,
+    elapsedSinceSubmitMs: 0, dropTimeoutMs: config.dropTimeoutMs,
+  }).nextState;
+  expect(check(110, 100)).toBe("included");
+  expect(check(111, 99)).toBe("included");
+  expect(check(111, 100)).toBe("confirmed");
+});
+
+it.each(["not-a-url", "https://", "ftp://rpc.example"])("rejects invalid testnet RPC %s", rpc => {
+  expect(() => loadCreAnchorConfig({ ...env, CRE_CHAIN_RPC_URL: rpc })).toThrow("valid HTTP or HTTPS URL");
+});
+
+it("holds mainnet delivery until the deployed workflow and live epoch agree", () => {
+  const main = { ...env, CHAIN_ID: "56", CRE_CHAIN_ID: "56" };
+  for (const value of ["", hash("00") + ":1", hash("23") + ":0", hash("23") + ":18446744073709551616"]) {
+    expect(() => loadCreAnchorConfig({ ...main, CRE_WORKFLOW_BINDING: value })).toThrow(/CRE_WORKFLOW_BINDING/);
+  }
+  const { workflowBinding } = loadCreAnchorConfig(main);
+  expect(() => checkWorkflowBinding(workflowBinding, { ...binding, workflowEpoch: "3" })).toThrow();
+  expect(() => checkWorkflowBinding(workflowBinding, { ...binding, workflowId: "45".repeat(32) })).toThrow();
+  checkWorkflowBinding(workflowBinding, binding);
+});
+
+it("requires matching Registry and CRE chains for mainnet delivery", () => {
+  const main = { ...env, CHAIN_ID: "56", CRE_CHAIN_ID: "56" };
+  expect(loadCreAnchorConfig(main)).toMatchObject({ chainId: 56, creTrigger: { chainId: 56 } });
+  expect(() => loadCreAnchorConfig({ ...main, CHAIN_ID: "97" })).toThrow(/Invalid BSC/);
+  expect(() => loadCreAnchorConfig({ ...main, CRE_CHAIN_ID: "97" })).toThrow(/Invalid BSC/);
+  expect(() => loadCreAnchorConfig({ ...main, CRE_CHAIN_ID: "0x38" })).toThrow(/Invalid BSC/);
+  expect(() => loadCreAnchorConfig({ ...main, CRE_TRIGGER_SIGNER_PRIVATE_KEY: `0x${Buffer.from(anvilAccountZeroKey).toString("hex")}` })).toThrow(/public development key/);
 });
 
 it("issues a distinct bearer credential for every reservation", () => {
@@ -69,8 +115,8 @@ it("issues a distinct bearer credential for every reservation", () => {
   expect(second).not.toBe(first);
 });
 
-it("signs the request digest and accepts the matching workflow acknowledgement", async () => {
-  const config = loadCreAnchorConfig(env);
+it.each(["56", "97"])("signs the chain %s request and accepts the matching workflow acknowledgement", async (chainId) => {
+  const config = loadCreAnchorConfig({ ...env, CHAIN_ID: chainId, CRE_CHAIN_ID: chainId });
   vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
     const body = String(init.body);
     const jwt = new Headers(init.headers).get("authorization")!.slice(7);
@@ -85,7 +131,7 @@ it("signs the request digest and accepts the matching workflow acknowledgement",
     const orderedInput = Object.fromEntries(Object.entries(request.params.input).sort(([a], [b]) => a.localeCompare(b)));
     expect(body).toBe(JSON.stringify({ ...request, params: { ...request.params, input: orderedInput } }));
     expect(request.params.input).toEqual({
-      batchId: batch.batchId, receiver: env.CRE_RECEIVER_ADDRESS, chainId: "97", workflowEpoch: "1", lookupToken,
+      batchId: batch.batchId, receiver: env.CRE_RECEIVER_ADDRESS, chainId, workflowEpoch: "1", lookupToken,
     });
     return Response.json({
       id: request.id,
@@ -93,10 +139,10 @@ it("signs the request digest and accepts the matching workflow acknowledgement",
     });
   }));
   await expect(createCreTrigger({ ...config.creTrigger!, workflowId: env.CRE_WORKFLOW_ID, workflowEpoch: env.CRE_WORKFLOW_EPOCH }).send(batch, lookupToken)).resolves.toBe(hash("67"));
-  expect(config.signerPrivateKey).toBeUndefined();
+  expect(config).not.toHaveProperty("signerPrivateKey");
 });
 
-it.each([[0, 600_000], [2, 4_200_000]])("reserves attempt %s with retry delay %s before sending HTTP", async (attempts, retryDelayMs) => {
+it.each([[0, 4_200_000], [1, 4_200_000], [2, 4_200_000]])("reserves attempt %s with retry delay %s before sending HTTP", async (attempts, retryDelayMs) => {
   const config = loadCreAnchorConfig(env);
   const sqlStatements: string[] = [];
   let committed = false;
@@ -156,9 +202,11 @@ it.each([
     merkle_root: batch.root, manifest_hash: batch.manifestHash, record_count: 2, schema_version: "1",
   }] : [];
   const sql = Object.assign((parts: TemplateStringsArray, ...values: unknown[]) => {
+    if (parts[0]?.startsWith("NOT EXISTS") || parts[0]?.startsWith("t.state =")) return [];
     if (parts[0]?.includes("SELECT EXISTS")) return readyQueue();
     expect(parts.join("?")).toContain("cre_lookup_hash = NULL");
     expect(parts.join("?")).not.toContain("attempts =");
+    expect(values).toContain(config.dropTimeoutMs);
     expect(values).toContain(`cre_gateway_rejected:http_status:${status}`);
     expect(values).toContain(createHash("sha256").update(lookupToken).digest("hex"));
     return release();

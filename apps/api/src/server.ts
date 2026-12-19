@@ -430,7 +430,9 @@ export async function buildServer(
    */
   const objectStore = createObjectStore(config);
 
-  await registerHealthRoutes(app, sql, metrics, createOpsEndpointGuard(config.opsEndpointCidrs));
+  await registerHealthRoutes(
+    app, sql, metrics, createOpsEndpointGuard(config.opsEndpointCidrs), config.anchorChainId, config.anchorWorkerExpected,
+  );
   await registerAuthRoutes(app, sql);
   await registerEmailAuthRoutes(app, sql, config);
   await registerInvitationRoutes(app, sql, config);

@@ -50,7 +50,9 @@ mount `config/local-secrets/`. The application also supports optional `file:`, `
 | `DATABASE_URL` | `WORKER_DATABASE_URL` | Jobs, anchor and scan worker login |
 | `SESSION_SECRET` | `SESSION_SECRET` | API only |
 | `OBJECT_SECRET_ACCESS_KEY` | `OBJECT_SECRET_ACCESS_KEY` | API and scan worker |
-| `ANCHOR_SIGNER_PRIVATE_KEY` | `ANCHOR_SIGNER_PRIVATE_KEY` | Anchor worker only |
+| `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | Testnet anchor worker only |
+| `CRE_WORKFLOW_BINDING` (variable) | `CRE_WORKFLOW_BINDING` | Mainnet submissions require the deployed workflow ID and epoch, formatted as `0x<64 hex digits>:<epoch>`. Refresh both after rotation or resume. |
+| `CRE_TRIGGER_SIGNER_SECRET_ARN` (variable) | `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | Mainnet anchor worker only. Provision the external secret first following [CDK setup](../../cdk/README.md). |
 | `SCAN_SERVICE_TOKEN` | `SCAN_SERVICE_TOKEN` | Scan worker only (default: the value `scan-token` generates; see [Service tokens](#service-tokens)) |
 
 Compose uses separate `API_DATABASE_URL` and `WORKER_DATABASE_URL` inputs so a host-process
@@ -658,7 +660,7 @@ rescan affected uploads if needed.
 
 - **The CloudFormation template.** CDK builds the secrets at synth from the GitHub-provided plain
   values (the scan token's with `SecretValue.unsafePlainText`; the rest of `SECRETS` —
-  `SESSION_SECRET`, both database URLs, `ANCHOR_SIGNER_PRIVATE_KEY` — from the same plain
+  `SESSION_SECRET`, both database URLs, the testnet `CRE_TRIGGER_SIGNER_PRIVATE_KEY` — from the same plain
   strings), so they are written in plain text into the synthesized template. Anyone allowed
   `cloudformation:GetTemplate` on the stacks, or able to read the CDK asset (bootstrap) bucket,
   can read them all. Treat both permissions as secret-read access: keep them to the deploy role
@@ -697,149 +699,14 @@ generate-and-`ensure` pattern applies once a deploy can reach that secret store.
 `SCAN_SERVICE_PRIVATE_KEY` secret from each environment and disable the scan service's old
 wallet binding.
 
-## Loss cap for the anchor wallet
+## CRE delivery controls
 
-The anchor signer's gas wallet is the **only path by which funds leave** this system.
-The cap holds only when there are two of them.
-
-| Cap | What it limits | Where it lives |
-|---|---|---|
-| Funding cap | Total held in the wallet. A leaked key loses at most this much | Finance and operations procedure. Code cannot enforce it |
-| Spend cap | Daily admission budget, counting actual receipts and open reservations. | `ANCHOR_DAILY_SPEND_CAP_WEI` |
-
-With only a funding cap, the whole balance can burn in one day. With only a spend cap,
-the entire balance held in the wallet is exposed.
-
-### Choosing the values
-
-```
-expected spend (wei) = submissions per day × (gas per submission × ANCHOR_FEE_CAP_GWEI × 1e9
-                                              + L1 data fee per submission)
-daily spend cap      = expected spend × 1.5
-funding cap          = daily spend cap (hold only one day's worth)
-```
-
-- **Gas per submission** — the `submitRoot` max from `forge test --gas-report`, plus the
-  base transaction cost (21,000) and a calldata margin. Measured on 2026-08-26: `submitRoot`
-  median 128,082, max 145,926; the calculation uses **170,000 gas per submission**.
-- **Submissions per day** — a fact of the production environment. The repository does
-  not set it. Batching collects publications and submits them together, so submissions
-  are **fewer** than publications.
-- **Gas price cap** — `ANCHOR_FEE_CAP_GWEI` (default 100). Above this value the worker
-  does not submit, so this value is exactly the worst case. Changing only one of the two
-  moves the cap off its intended multiple.
-- BSC and Anvil have no separate L1 data fee.
-
-Set `ANCHOR_DAILY_SPEND_CAP_WEI` as an **integer in wei**. Notations such as `0.05` or
-`1e17` are rejected. **There is no default** — starting with it empty makes the anchor
-worker refuse to run. A default would let a deployment ship with no one having chosen a cap.
-
-`apps/anchor-worker/test/anchor-config.test.ts` re-checks the multiplication.
-
-Record the chosen value and its basis (what the submissions-per-day figure was taken from) in
-the operations log. A value set without its basis cannot later answer why that number.
-
-### What the code does
-
-`checkSubmitAllowed` in `apps/anchor-worker/src/anchor-state.ts` checks three things right before
-a submission.
-
-1. `DAILY_SPEND_CAP_REACHED` — blocks when this submission could carry the day past the cap:
-
-   ```
-   spent today (UTC, receipts in chain.gas_spend: gas_used × effective_gas_price + l1_fee)
-     + Σ open sends: gas_limit × max_fee_per_gas + l1_fee_bound      (chain.anchor_sends)
-     + open sends without a gas limit × block gas limit × ANCHOR_FEE_CAP_GWEI × 1e9
-     + ANCHOR_GAS_LIMIT × min(quoted max fee, ANCHOR_FEE_CAP_GWEI × 1e9) + this send's L1 bound
-     > ANCHOR_DAILY_SPEND_CAP_WEI
-   ```
-
-   The L1 terms are zero on supported chains.
-
-   Before broadcasting an EOA send with a nonzero L1 reservation, remaining daily headroom
-   must fit its configured gas ceiling plus current L1 reservation and one extra retry slot:
-
-   ```
-   candidate = ANCHOR_GAS_LIMIT × ANCHOR_FEE_CAP_GWEI × 1e9 + current L1 reservation
-   spent today + all open reservations + candidate
-     + max(0, candidate - matching existing reservation) <= ANCHOR_DAILY_SPEND_CAP_WEI
-   ```
-
-   A matching reservation is a live, unreceipted ledger entry for the same chain, transaction,
-   signer and nonce as the prepared send. It can satisfy the extra retry slot only; it stays
-   fully counted among all open reservations. Settled entries and other transactions, signers
-   or nonces grant no credit. Signing locally supplies this identity under the chain spend lock;
-   `DAILY_SPEND_CAP_TOO_LOW_FOR_RETRY` then leaves the row waiting without broadcast, a new ledger
-   reservation or a consumed attempt. The ordinary one-send spend, gas-price and attempt checks
-   run first, before signing, and retain their existing reason priority.
-
-   Startup checks only the gas terms because the L1 quote is live. The final check leaves room
-   at the current quote for an initial failed broadcast and a replacement using its free nonce;
-   it neither releases an uncertain send nor guarantees retry room after fees rise or other
-   sends consume headroom. Review the funding limit before increasing the budget, or wait for
-   headroom or a lower quote. Safe proposals bypass this check because owners pay execution fees.
-
-   Every send is signed first and written to `chain.anchor_sends` (hash, signer, nonce, gas
-   limit, max fee) **before** it is broadcast, and stays open — counted at its reservation — until it
-   is settled by evidence only:
-
-   - `receipt` — its receipt is recorded in `chain.gas_spend` at its actual cost;
-   - `nonce_consumed` — the signer's nonce at a block `ANCHOR_CONFIRMATIONS` deep, and at or below
-     the `ANCHOR_FINALITY_TAG` head, is past this send's nonce and the send has no receipt: another
-     transaction took the nonce.
-
-   Neither time nor the state of the `chain.transactions` row settles a send. A dropped row, or
-   one reset by a resubmission, keeps counting until one of the two above holds; a failed
-   lookup leaves it open — only the node's "not found" answer counts as "no receipt"; any other
-   failure of the receipt or transaction lookup keeps the send open. Every send carries `ANCHOR_GAS_LIMIT` (default 200,000) as its gas
-   limit. The check and the send run under a per-chain advisory lock, so several workers cannot
-   spend the same headroom.
-
-   Sends carried over by migration 0079 recorded no gas limit or nonce; they count at the block
-   gas limit until their receipt arrives. One that will never be mined (dropped before the
-   ledger existed) can only be settled by hand, after checking the signer's nonce on chain:
-
-   ```sql
-   UPDATE chain.anchor_sends SET settled_at = now(), settled_reason = 'operator'
-   WHERE chain_id = <chain> AND tx_hash = '<hash>' AND settled_at IS NULL;
-   ```
-
-2. `FEE_ABOVE_CAP` — blocks when this submission's gas price exceeds `ANCHOR_FEE_CAP_GWEI`
-3. `MAX_ATTEMPTS_REACHED` — the same batch is not resubmitted more than `ANCHOR_MAX_ATTEMPTS` times
-
-**The daily cap is checked before the gas cap.** When both apply, the reason left behind must be
-the loss cap — `FEE_ABOVE_CAP` clears when fees drop, but the daily cap clears only when the
-date changes.
-
-### What this cap does not count
-
-- **Submissions whose receipt has not arrived yet — at their actual cost.** They retain their
-  reservations (above) until settled.
-  Startup requires room for two sends' gas at the fee cap; before an EOA send with an L1 fee,
-  the live retry minimum above adds two L1 reservations too. A broadcast that failed stays open
-  until its nonce is consumed, and with room for only one send, its replacement cannot go out.
-- **Signer key rotation.** Sends of the old key stay open until that key's nonce is taken at
-  depth or their receipt arrives; a new key never takes an old key's nonce. An old send that
-  will never be mined is settled by hand (above), after checking the old key's nonce on chain.
-- **A send lost between broadcast and the ledger** cannot happen: the ledger row is committed
-  first. The reverse — a ledger row whose broadcast never left — stays open until its nonce is
-  reused.
-- **Gas burned by attempts reverted by a reorg.** Only the last receipt remains on the row.
-- **The multisig proposal path.** Proposals do not spend this wallet's gas. Multisig
-  owners execute them, and the loss cap on that side is the owner set and the threshold.
-
-Because some things go uncounted, **the funding cap is the last line of defense**.
-
-The day boundary is **UTC midnight**. Following the server timezone would silently shift
-the time the cap resets whenever the deployment location changes.
-
-### When it blocks
-
-Rows with `chain.transactions.last_error` = `DAILY_SPEND_CAP_REACHED` accumulate. Their state
-stays `created` and the batch does not disappear. After UTC midnight, the next loop proceeds.
-
-If the cap needs raising, redo the calculation above, record the basis, then change the value.
-Do not raise it just because it blocked — that cap is all of O1.
+Freeze creation and retries with `ANCHOR_SUBMISSIONS_ENABLED=false`. Keep the current worker
+running until pending deliveries and reorg watches have settled before retiring it.
+Check the target network, Receiver and active workflow before enabling writes.
+Use a dedicated HTTP trigger key and restrict access to the worker. Rotate the authorized
+signer in the workflow and the matching worker secret together. Verify an operator-requested
+batch against the Receiver event and finalized block before resuming routine submissions.
 
 ## BSC Testnet development
 
@@ -887,7 +754,7 @@ stg or prod Alloy endpoint. `OTEL_EXPORTER_OTLP_ENDPOINT` can override that endp
 Workers keep JSON stdout for CloudWatch and also use the console bridge for LGTM.
 Logs retain their full messages, structured fields and error details; traces retain
 the attributes produced by HTTP/fetch instrumentation, except requests to configured
-RPC/Safe origins, which are excluded to protect credentials in endpoint URLs. Library coverage
+RPC origins, which are excluded to protect credentials in endpoint URLs. Library coverage
 follows the SDK; no custom business spans or persisted-job trace propagation are added.
 Before enabling an environment, verify gateway reachability and fresh
 Tempo/Loki data. Roll back by redeploying with `OTEL_ENABLED=false`. `/metrics` and
@@ -911,7 +778,7 @@ deployment — `scripts/ops/check-alertmanager.sh`.
 | Service | App | Runtime access |
 |---|---|---|
 | `jobs-worker` | `apps/jobs-worker` | Worker DB and configured webhook signing references |
-| `anchor-worker` | `apps/anchor-worker` | Worker DB, chain RPC and anchor signing key |
+| `anchor-worker` | `apps/anchor-worker` | Worker DB, chain RPC and CRE HTTP trigger key |
 | `scan-worker` | `apps/scan-worker` | Worker DB, quarantine storage, scanner connection and scan service token |
 
 Build the worker and scanner images from the same repository revision:
@@ -1015,7 +882,7 @@ does not disable RLS, change table ownership or grant new runtime privileges.
 
 | Case | Authority and input scope | Outcome |
 | --- | --- | --- |
-| Configured RPC/Safe URL | Runtime configuration, including env/file references | Exclude outgoing HTTP/fetch requests to that origin from tracing; never export endpoint path/query credentials |
+| Configured RPC URL | Runtime configuration, including env/file references | Exclude outgoing HTTP/fetch requests to that origin from tracing; never export endpoint path/query credentials |
 | Other HTTP/fetch requests | Existing auto-instrumentation | Preserve normal trace metadata |
 | Unresolvable protected URL reference | Runtime configuration | Disable outgoing HTTP/fetch tracing rather than guessing the secret origin |
 | SIGTERM with application drain | Application owns requests, worker loops and DB cleanup | Keep SDK active during drain; flush at explicit exit or natural completion, bounded to two seconds |

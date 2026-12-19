@@ -12,8 +12,6 @@ import { useSession } from "@/lib/session";
 import { can } from "@/lib/access";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { TruncatedNotice } from "@/components/TruncatedNotice";
-import { Address } from "@/components/Address";
-import { moveRefusalText, moveWaitText } from "./move-text";
 
 /**
  * Anchor state — spec 08 §8.9, 06 §6.8.
@@ -63,13 +61,7 @@ function AnchorsForSession({ token, session, loading: sessionLoading }: ReturnTy
     return () => clearInterval(timer);
   }, [load, sessionLoading, token, mayRead]);
 
-  /**
-   * Resubmit a stuck batch.
-   *
-   * Why this is not automatic: submitting the same root twice is rejected by the contract
-   * with `BatchAlreadyExists`, but gas is still spent. A person who has checked the cause
-   * decides.
-   */
+  // A person requests recovery. The worker reconciles the original commitment first.
   async function resubmit(batchId: string) {
     if (!token) return;
     setBusy(true);
@@ -127,7 +119,7 @@ function AnchorsForSession({ token, session, loading: sessionLoading }: ReturnTy
             {attention.map((item) => (
               <li key={item.id}>
                 <span className="mono">{item.batchId.slice(0, 18)}…</span> —{" "}
-                {item.confirmationState}
+                {item.confirmationState} · Chain {item.chainId}
                 {item.lastError ? <span className="meta"> · {item.lastError}</span> : null}
               </li>
             ))}
@@ -152,6 +144,7 @@ function AnchorsForSession({ token, session, loading: sessionLoading }: ReturnTy
               <thead>
                 <tr>
                   <th>batch</th>
+                  <th>Chain ID</th>
                   <th>Chain state</th>
                   <th>Confirmations</th>
                   <th>Records</th>
@@ -159,13 +152,14 @@ function AnchorsForSession({ token, session, loading: sessionLoading }: ReturnTy
                   <th>Attempts</th>
                   <th>reorg</th>
                   <th>Last error</th>
-                  <th />
+                  <th>Recovery</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((item) => (
                   <tr key={item.id}>
                     <td className="mono meta">{item.batchId.slice(0, 14)}…</td>
+                    <td>{item.chainId}</td>
                     <td>
                       <span
                         className="mono"
@@ -177,31 +171,6 @@ function AnchorsForSession({ token, session, loading: sessionLoading }: ReturnTy
                       {item.confirmationState === "included" ? (
                         // Keep included from reading as success (06 §6.8).
                         <div className="meta">Not confirmed yet</div>
-                      ) : null}
-                      {item.moveRequest ? (
-                        // A request is not a move: the old chain's worker first checks that the
-                        // old contract lacks this batch.
-                        <div className="meta" data-testid={`anchor-move-${item.batchId.slice(2, 10)}`}>
-                          Move to chain {item.moveRequest.toChainId} requested ·{" "}
-                          {moveWaitText(item.moveRequest, item.chainId)}
-                        </div>
-                      ) : item.moveRefusal ? (
-                        <div
-                          className="meta"
-                          style={{ color: "var(--destructive-text)" }}
-                          data-testid={`anchor-move-refused-${item.batchId.slice(2, 10)}`}
-                        >
-                          {moveRefusalText(item.moveRefusal, item.chainId)}
-                        </div>
-                      ) : null}
-                      {item.proposal ? (
-                        // A proposal existing does not mean it was submitted. Collecting signatures
-                        // and executing happen in Safe, by people.
-                        <div className="meta" data-testid="safe-proposal">
-                          Awaiting Safe signatures ·{" "}
-                          <Address value={item.proposal.safeAddress} label="Safe address" />
-                          <div>calldata {item.proposal.calldataHash.slice(0, 14)}…</div>
-                        </div>
                       ) : null}
                     </td>
                     <td className="mono">{item.confirmations}</td>
@@ -218,7 +187,11 @@ function AnchorsForSession({ token, session, loading: sessionLoading }: ReturnTy
                     </td>
                     <td className="meta">{item.lastError ?? "—"}</td>
                     <td>
-                      {item.needsAttention && maySubmit ? (
+                      {item.retryStatus === "wrong_chain" ? (
+                        <span>Retry requires chain {item.chainId}.</span>
+                      ) : item.retryStatus === "disabled" ? (
+                        <span>Submissions are disabled.</span>
+                      ) : item.retryStatus === "available" && maySubmit ? (
                         <button
                           data-testid={`resubmit-${item.batchId.slice(2, 10)}`}
                           disabled={busy}
@@ -250,7 +223,7 @@ function AnchorsForSession({ token, session, loading: sessionLoading }: ReturnTy
 
 function stateColor(state: string): string {
   if (state === "confirmed") return "var(--positive)";
-  if (state === "included" || state === "submitted" || state === "proposed") {
+  if (state === "included" || state === "submitted") {
     return "var(--alert)";
   }
   if (["failed", "reverted", "dropped", "reconciliation_required"].includes(state)) {

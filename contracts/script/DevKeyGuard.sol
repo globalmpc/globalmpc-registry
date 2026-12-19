@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 /// Shared public development addresses refused by public-chain deployment scripts.
 abstract contract DevKeyGuard {
     /// @dev Accounts 0–19 of the public anvil/hardhat mnemonic (hardhat's default 20). Mirrors
-    ///      `ANVIL_DEV_ADDRESSES` in `packages/config/src/dev-keys.ts`; `DeployRegistryAnchor.t.sol`
+    ///      `ANVIL_DEV_ADDRESSES` in `packages/config/src/dev-addresses.json`; `DeployRegistryAnchor.t.sol`
     ///      fails if they differ.
     function anvilDevAddresses() internal pure returns (address[] memory list) {
         list = new address[](20);
@@ -31,13 +31,17 @@ abstract contract DevKeyGuard {
     }
 
     /// @dev Committed fixture keys that are not anvil accounts. Mirrors
-    ///      `COMMITTED_FIXTURE_ADDRESSES` in `packages/config/src/dev-keys.ts`, whose own test
+    ///      `COMMITTED_FIXTURE_ADDRESSES` in `packages/config/src/dev-addresses.json`, whose own test
     ///      derives that list from the committed key files.
     function committedFixtureAddresses() internal pure returns (address[] memory list) {
-        list = new address[](4);
+        list = new address[](8);
         list[1] = 0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A; // repeated-byte 0x11 signing fixture
         list[2] = 0x1563915e194D8CfBA1943570603F7606A3115508; // repeated-byte 0x22 signing fixture
         list[3] = 0xe05fcC23807536bEe418f142D19fa0d21BB0cfF7; // deployment test fixture
+        list[4] = 0xe239cdc5fbe977a8a141B72194D3CF8c41bC5BC6; // former CDK fixture
+        list[5] = 0x8fd379246834eac74B8419FfdA202CF8051F7A03; // repeated-byte 0xaa
+        list[6] = 0x89AEF553A06ab0C3173e79DE1Ce241A9ed3b992C; // former direct signer fixture
+        list[7] = 0x1C5A77d9FA7eF466951B2F01F724BCa3A5820b63; // former worker test fixture
         list[0] = 0xDA519e0e438D9836DC7E9Ca61117e43a9773B598; // config/local-secrets/scan_service_key
     }
 

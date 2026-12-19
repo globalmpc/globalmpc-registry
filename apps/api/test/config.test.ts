@@ -10,6 +10,15 @@ const VALID = {
 };
 
 describe("loadConfig", () => {
+  it("requires an explicit write freeze to declare the anchor worker absent", () => {
+    const frozen = { ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "false" };
+    expect(loadConfig(frozen).anchorWorkerExpected).toBeUndefined();
+    expect(loadConfig({ ...frozen, ANCHOR_WORKER_EXPECTED: "true" }).anchorWorkerExpected).toBe(true);
+    expect(loadConfig({ ...frozen, ANCHOR_WORKER_EXPECTED: "false" }).anchorWorkerExpected).toBe(false);
+    expect(() => loadConfig({ ...VALID, ANCHOR_WORKER_EXPECTED: "false" })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...frozen, ANCHOR_WORKER_EXPECTED: "no" })).toThrow(ConfigError);
+  });
+
   it("separates BSC Testnet CRE from the local anchor and never reuses its RPC for a different chain", () => {
     const env = { ...VALID, CHAIN_ID: "31337", CHAIN_RPC_URL: "https://anchor.example" };
     expect(loadConfig(env)).toMatchObject({ chainId: 31337, creChainId: 31337, creChainRpcUrl: env.CHAIN_RPC_URL });
@@ -21,16 +30,79 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...env, CRE_CHAIN_ID: "0x61" })).toThrow(ConfigError);
   });
 
+  it.each([
+    { CRE_CHAIN_ID: "56", CRE_CHAIN_RPC_URL: "http://rpc.example/private", CHAIN_RPC_URL: "https://registry.example" },
+    { CHAIN_RPC_URL: "http://registry.example/private" },
+    { CRE_CHAIN_RPC_URL: " ", CHAIN_RPC_URL: "http://registry.example/private" },
+    { CRE_CHAIN_RPC_URL: "ws://rpc.example/private" },
+  ])("rejects insecure mainnet CRE reads without disclosing the endpoint", settings => {
+    expect(() => loadConfig({ ...VALID, CHAIN_ID: "56", ...settings }))
+      .toThrow(/^BSC mainnet CRE reads require an HTTPS RPC URL$/);
+  });
+
+  it("protects governance reads independently of the CRE endpoint", () => {
+    const settings = { ...VALID, CHAIN_ID: "56", GOVERNANCE_TOKEN_ADDRESS: "0x" + "ab".repeat(20),
+      CRE_CHAIN_RPC_URL: "https://cre.example", CHAIN_RPC_URL: "http://registry.example/private" };
+    expect(() => loadConfig({ ...settings, CHAIN_RPC_URL: undefined })).toThrow(/GOVERNANCE_TOKEN_ADDRESS requires/);
+    expect(() => loadConfig(settings)).toThrow(/^BSC mainnet governance reads require an HTTPS RPC URL$/);
+    expect(loadConfig({ ...settings, CHAIN_RPC_URL: "https://registry.example" }).chainRpcUrl).toBe("https://registry.example");
+  });
+
+  it("validates resolved RPC endpoints without logging credentials", () => {
+    const settings = { ...VALID, CHAIN_ID: "56", CHAIN_RPC_URL: "env:REGISTRY_RPC", CRE_CHAIN_RPC_URL: "env:BSC_RPC",
+      REGISTRY_RPC: "https://registry.example", BSC_RPC: "https://cre.example/private" };
+    const config = loadConfig(settings);
+    expect(config.chainRpcUrl).toBe(settings.REGISTRY_RPC);
+    expect(config.creChainRpcUrl).toBe(settings.BSC_RPC);
+    expect(JSON.stringify(config.secretAudit)).not.toContain("private");
+    expect(() => loadConfig({ ...settings, BSC_RPC: "http://cre.example/private" })).toThrow(ConfigError);
+  });
+
+  it("uses the selected mainnet HTTPS endpoint and preserves optional and testnet reads", () => {
+    expect(() => loadConfig({ ...VALID, CHAIN_ID: "97", CRE_CHAIN_RPC_URL: "ftp://rpc.example" })).toThrow(ConfigError);
+    const main = { ...VALID, CHAIN_ID: "56" };
+    const registry = { ...main, CHAIN_RPC_URL: "https://registry.example" };
+    expect(loadConfig(main).creChainRpcUrl).toBeNull();
+    expect(loadConfig(registry).creChainRpcUrl).toBe(registry.CHAIN_RPC_URL);
+    expect(loadConfig({ ...registry, CRE_CHAIN_RPC_URL: "https://cre.example" }).creChainRpcUrl)
+      .toBe("https://cre.example");
+    expect(loadConfig({ ...VALID, CHAIN_ID: "97", CRE_CHAIN_RPC_URL: "http://rpc.example" }).creChainRpcUrl)
+      .toBe("http://rpc.example");
+  });
+
+  it("keeps BSC mainnet batches and CRE reads on chain 56", () => {
+    const env = { ...VALID, CHAIN_ID: "56", CRE_CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "56" };
+    expect(loadConfig(env)).toMatchObject({ chainId: 56, anchorChainId: 56, creChainId: 56 });
+    for (const chain of ["97", "31337"]) {
+      expect(() => loadConfig({ ...env, CRE_CHAIN_ID: chain })).toThrow(ConfigError);
+      expect(() => loadConfig({ ...env, CHAIN_ID: chain, CRE_CHAIN_ID: chain })).toThrow(ConfigError);
+    }
+  });
+
   it("routes CRE batches to BSC testnet without changing the Registry wallet chain", () => {
     expect(loadConfig({ ...VALID, CHAIN_ID: "97", ANCHOR_SUBMISSION_CHAIN_ID: "97" }))
       .toMatchObject({ chainId: 97, anchorChainId: 97 });
     expect(loadConfig(VALID).anchorChainId).toBe(31337);
-    expect(() => loadConfig({ ...VALID, CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "97" })).toThrow(/mainnet deployment/);
+    expect(() => loadConfig({ ...VALID, CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "97" })).toThrow(/cannot mix mainnet/);
   });
 
-  it("defaults Anchor mutations to enabled and parses their shutdown flag", () => {
-    expect(loadConfig(VALID).anchorSubmissionsEnabled).toBe(true);
-    expect(loadConfig({ ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "true" }).anchorSubmissionsEnabled).toBe(true);
+  it.each(["56", "056"])("requires explicit submission enablement on chain %s", chain => {
+    const env = { ...VALID, CHAIN_ID: chain, CRE_CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "56" };
+    expect(loadConfig(env)).toMatchObject({ anchorSubmissionsEnabled: false });
+    expect(loadConfig({ ...env, ANCHOR_SUBMISSIONS_ENABLED: "true" }).anchorSubmissionsEnabled).toBe(true);
+    expect(loadConfig({ ...env, ANCHOR_SUBMISSIONS_ENABLED: "false" }).anchorSubmissionsEnabled).toBe(false);
+    expect(loadConfig({ ...VALID, CHAIN_ID: chain })).toMatchObject({
+      anchorSubmissionsEnabled: false,
+    });
+  });
+
+  it("allows observation-only local operation and routes explicit CRE delivery to testnet", () => {
+    expect(loadConfig(VALID).anchorSubmissionsEnabled).toBe(false);
+    expect(loadConfig({ ...VALID, CRE_CHAIN_ID: "97" }).anchorSubmissionsEnabled).toBe(false);
+    expect(() => loadConfig({ ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "true" })).toThrow(ConfigError);
+    expect(loadConfig({ ...VALID, CRE_CHAIN_ID: "97", ANCHOR_SUBMISSIONS_ENABLED: "true" }))
+      .toMatchObject({ anchorChainId: 97, anchorSubmissionsEnabled: true });
+    expect(() => loadConfig({ ...VALID, ANCHOR_SUBMISSION_CHAIN_ID: "97", CRE_CHAIN_ID: "31337" })).toThrow(ConfigError);
     expect(loadConfig({ ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "false" }).anchorSubmissionsEnabled).toBe(false);
     expect(() => loadConfig({ ...VALID, ANCHOR_SUBMISSIONS_ENABLED: "off" })).toThrow(ConfigError);
   });

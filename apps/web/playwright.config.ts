@@ -184,6 +184,8 @@ export default defineConfig({
         // refused in production by the API's own config check.
         ...MOCK_OIDC_ENV,
         CHAIN_ID: "31337",
+        ANCHOR_SUBMISSION_CHAIN_ID: "97",
+        ANCHOR_SUBMISSIONS_ENABLED: "true",
         SESSION_SECRET: "e2e-session-secret-at-least-32-chars",
         NODE_ENV: "development",
         LOG_LEVEL: "warn",

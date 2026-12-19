@@ -9,7 +9,7 @@ import {
  * Webhook signing-secret references.
  *
  * A tenant operator sets the reference; the worker resolves it. Unrestricted, it could point
- * the worker at its own database URL, the anchor signer key, or any readable file.
+ * the worker at its own database URL, the CRE trigger key, or any readable file.
  */
 describe("webhook secret reference namespace", () => {
   it.each([

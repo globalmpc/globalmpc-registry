@@ -161,7 +161,10 @@ export async function registerClaimDetailRoutes(
               FROM core.registry_entry_versions v
               LEFT JOIN chain.anchor_batch_leaves l ON l.entry_version_id = v.id
               LEFT JOIN chain.anchor_batches b ON b.id = l.batch_id
-              LEFT JOIN chain.transactions t ON t.batch_id = b.id AND t.replaced_by_id IS NULL
+              LEFT JOIN LATERAL (
+                SELECT tx_hash, chain_id, state FROM chain.transactions
+                WHERE batch_id = b.id ORDER BY created_at DESC, id DESC LIMIT 1
+              ) t ON true
               WHERE v.id = ANY(${publishedIn}::uuid[])
             `;
 

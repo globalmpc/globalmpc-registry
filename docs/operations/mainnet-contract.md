@@ -1,6 +1,6 @@
 # BSC mainnet contract readiness
 
-The BSC mainnet deployment is pending. The product contract for the current design is the
+The BSC mainnet [deployment record](cre-receiver-mainnet.json) identifies the
 upgradeable `RegistryStatusReceiver`, which stores Registry observations and batch commitments
 at one proxy address. The separate Anchor and status-only proxy deployments are historical.
 
@@ -25,7 +25,34 @@ A Receiver initialized with an empty workflow identity rejects reports until its
 
 ## CRE delivery readiness
 
-Configure and verify chain 56 in the API, worker and CRE workflow before enabling delivery.
+Keep `CRE_BATCH_SUBMISSIONS_ENABLED=false` during setup.
+Use separate production credentials. Complete the staging rehearsal and review before broadcasting.
+
+### Deployed configuration
+
+The 18 December deployment reused the verified implementation. The operator reserved the deployer
+nonce, derived the new proxy address and registered `registry-batches-mainnet` in the
+[private registry](https://docs.chain.link/cre/guides/operations/deploying-to-private-registry).
+The ERC-1967 proxy constructor called `initialize` with the registered workflow ID, workflow owner,
+three Safe addresses, Forwarder and 3,600-second TTL. Two RPCs confirmed epoch 1 at finalized
+block 140056532. No separate initial `configureWorkflow` call is needed.
+
+CRE organization access controls workflow updates and suspension. Restrict deploy access and
+monitor lifecycle changes separately from BSC Safe transactions. Use
+`cre workflow get . --target production` in `packages/cre-workflow` to check the live identity.
+For later changes follow the [rotation procedure](../../contracts/README.md#cre-receiver).
+Do not redeploy the workflow just to enable the worker.
+
+### Production activation
+
+1. Check HTTPS reachability of the recorded batch lookup URL from outside the deployment network.
+2. Configure both chain IDs as 56, the recorded proxy, RPC and matching HTTP trigger key in the
+   [deployment settings](../../cdk/README.md#cre-batch-submissions-on-bsc). Keep the private key
+   in secret storage. Only its public address belongs in CRE configuration.
+3. Verify the active CRE ID and owner against the finalized Receiver and check the Safe policies.
+   Enable submissions only after verification. Confirm an authorized batch through the Registry
+   API, CRE, the proxy event, finality and public proof.
+
 Exercise the confirmed-batch flow end to end in staging. Verify the public proof against the committed root and retain each historical
 proof's chain and contract address. Have the independent security reviewer assess post-transfer changes to Safe owners, thresholds and modules,
 including their effect on upgrades before the permanent lock. Obtain independent security review and exercise the staging

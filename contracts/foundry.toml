@@ -4,8 +4,8 @@ out = "out"
 libs = ["lib"]
 allow_paths = ["../node_modules"]
 # Read-only, one file: the deploy-script test checks its development address list against the
-# TypeScript one so the two refusals cannot drift apart.
-fs_permissions = [{ access = "read", path = "../packages/config/src/dev-keys.ts" }]
+# shared JSON list so the two refusals cannot drift apart.
+fs_permissions = [{ access = "read", path = "../packages/config/src/dev-addresses.json" }]
 test = "test"
 solc_version = "0.8.28"
 optimizer = true

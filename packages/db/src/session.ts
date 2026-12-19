@@ -8,7 +8,6 @@ import type postgres from "postgres";
  * zone. Left unset, that is whatever the server or database default happens to be, so the day a
  * document turns expired would move with the deployment. A project in UTC+8 therefore sees a
  * document expire at 08:00 local time; that is the price of one boundary for every jurisdiction.
- * The anchor gas cap counts its day in UTC for the same reason (`anchor-submitter.ts`).
  */
 export const SESSION_CONNECTION = { TimeZone: "UTC" } as const;
 
