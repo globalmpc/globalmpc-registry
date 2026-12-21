@@ -22,15 +22,17 @@ const administrator: Session = {
   projectIds: [],
 };
 
-it("rejects disabled Anchor mutations after checking permissions", async () => {
+it.each([
+  { CHAIN_ID: "31337", ANCHOR_SUBMISSIONS_ENABLED: "false" },
+  { CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "56", CRE_CHAIN_ID: "56" },
+])("rejects disabled Anchor mutations after checking permissions on $CHAIN_ID", async (env) => {
   const app = Fastify();
   const config = loadConfig({
     PORT: "3001",
     DATABASE_URL: "postgres://postgres@localhost:5432/mpc_test",
     WEB_ORIGIN: "http://localhost:3000",
-    CHAIN_ID: "31337",
     SESSION_SECRET: "a".repeat(32),
-    ANCHOR_SUBMISSIONS_ENABLED: "false",
+    ...env,
   });
   const sql = {
     begin: async (run: (tx: (parts: TemplateStringsArray) => Promise<unknown[]>) => Promise<unknown>) =>

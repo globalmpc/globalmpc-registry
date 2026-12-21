@@ -71,7 +71,7 @@ export async function resolveVoteWeight(
   readBalance: BalanceReader,
 ): Promise<WeightResult> {
   // Not a snapshot target means manual weight. Without a value, voting is not possible.
-  if (!input.snapshotBlock || !input.snapshotTokenAddress) {
+  if (input.snapshotBlock === null && input.snapshotTokenAddress === null) {
     if (input.manualWeight === null) {
       throw unprocessable(
         "VOTE_WEIGHT_REQUIRED",
@@ -81,6 +81,9 @@ export async function resolveVoteWeight(
     return { weight: BigInt(input.manualWeight), source: "manual", blockNumber: null };
   }
 
+  if (!input.snapshotTokenAddress || !input.snapshotBlock || !Number.isSafeInteger(input.snapshotBlock) || input.snapshotBlock < 0) {
+    throw unprocessable("VOTE_WEIGHT_UNAVAILABLE", "Incomplete voting snapshot");
+  }
   if (input.walletAddress === null) {
     throw unprocessable(
       GOVERNANCE_WALLET_REQUIRED,
@@ -109,12 +112,11 @@ export async function resolveVoteWeight(
       walletAddress,
       blockNumber: input.snapshotBlock,
     });
-  } catch (error) {
+  } catch {
     // Do not read a failed lookup as a zero balance. 0 is the fact "holds no tokens", while
     // failure is "unknown"; recording the former silently takes away voting power.
     throw unprocessable("VOTE_WEIGHT_UNAVAILABLE", "Could not read the balance at the snapshot block", {
       blockNumber: String(input.snapshotBlock),
-      reason: String(error).slice(0, 200),
     });
   }
 

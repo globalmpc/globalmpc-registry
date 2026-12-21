@@ -24,6 +24,21 @@ export async function recordHeartbeat(
   detail?: Record<string, unknown>,
 ): Promise<boolean> {
   try {
+    // One physical row per worker kind. Merge individual chain samples atomically
+    // so a recovery worker cannot refresh another chain's time or binding status.
+    if (kind === "anchor" && typeof detail?.["chainId"] === "number") {
+      await sql`
+        INSERT INTO core.worker_heartbeats AS h (worker_kind, last_seen_at, detail)
+        VALUES ('anchor', now(), jsonb_build_object('chains', jsonb_build_object(
+          ${String(detail["chainId"])}::text,
+          ${sql.json(detail as never)}::jsonb || jsonb_build_object('seen', extract(epoch FROM now()))
+        )))
+        ON CONFLICT (worker_kind) DO UPDATE SET last_seen_at = now(),
+          detail = jsonb_build_object('chains',
+            coalesce(h.detail->'chains', '{}'::jsonb) || (EXCLUDED.detail->'chains'))
+      `;
+      return true;
+    }
     await sql`
       INSERT INTO core.worker_heartbeats (worker_kind, last_seen_at, detail)
       VALUES (${kind}, now(), ${detail ? sql.json(detail as never) : null})

@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { encodeFunctionData, toFunctionSelector, toHex, decodeFunctionResult, encodeAbiParameters, parseAbiParameters, type Hex } from "viem";
-import { createViemChainClient, RECONCILE_ABI } from "../src/viem-chain-client.js";
+import { createViemChainClient, readCreReceiverBinding, RECONCILE_ABI } from "../src/viem-chain-client.js";
 
 /**
  * Receipt lookup against a scripted JSON-RPC node.
@@ -67,7 +67,6 @@ const client = () =>
     rpcUrl: url,
     chainId: 31337,
     contractAddress: `0x${"cc".repeat(20)}`,
-    signerPrivateKey: `0x${"11".repeat(32)}`,
   });
 
 const failing: Answer = { error: { code: -32000, message: "upstream unavailable" } };
@@ -101,6 +100,18 @@ describe("scripted RPC dispatch", () => {
 });
 
 describe("observe", () => {
+  it("only treats the requested unmined transaction as pending", async () => {
+    const transaction = { hash: HASH, blockHash: null, blockNumber: null, transactionIndex: null };
+    answers = { eth_getTransactionReceipt: { result: null }, eth_getTransactionByHash: { result: transaction } };
+    await expect(client().observe(HASH)).resolves.toEqual({ kind: "pending" });
+    answers.eth_getTransactionByHash = { result: { ...transaction, blockHash: HASH, blockNumber: "0x1" } };
+    await expect(client().observe(HASH)).resolves.toEqual({ kind: "mined", blockNumber: 1, blockHash: HASH });
+    answers.eth_getTransactionByHash = { result: { ...transaction, blockHash: HASH } };
+    await expect(client().observe(HASH)).resolves.toEqual({ kind: "disputed" });
+    answers.eth_getTransactionByHash = { result: { ...transaction, hash: "0x1234" } };
+    await expect(client().observe(HASH)).rejects.toThrow("inconsistent transaction identity");
+  });
+
   it("is unknown only when the node answers that it has neither receipt nor transaction", async () => {
     answers = {
       eth_getTransactionReceipt: { result: null },
@@ -117,40 +128,6 @@ describe("observe", () => {
   it("throws when the transaction lookup fails, instead of reading it as unknown", async () => {
     answers = { eth_getTransactionReceipt: { result: null }, eth_getTransactionByHash: failing };
     await expect(client().observe(HASH)).rejects.toThrow();
-  });
-});
-
-describe("hasCode", () => {
-  const ADDRESS = `0x${"0c".repeat(20)}`;
-
-  it("is true only for an address holding code", async () => {
-    answers = { eth_getCode: { result: "0x6080" } };
-    await expect(client().hasCode(ADDRESS)).resolves.toBe(true);
-    answers = { eth_getCode: { result: "0x" } };
-    await expect(client().hasCode(ADDRESS)).resolves.toBe(false);
-  });
-
-  it("throws when the code cannot be read", async () => {
-    answers = { eth_getCode: failing };
-    await expect(client().hasCode(ADDRESS)).rejects.toThrow();
-  });
-});
-
-describe("signerHasPendingTransactions", () => {
-  const counts = (pending: number, latest: number) => (params: unknown[]): Answer => ({
-    result: `0x${(params[1] === "pending" ? pending : latest).toString(16)}`,
-  });
-
-  it("is true only when the pending nonce is above the latest", async () => {
-    answers = { eth_getTransactionCount: counts(8, 7) };
-    await expect(client().signerHasPendingTransactions()).resolves.toBe(true);
-    answers = { eth_getTransactionCount: counts(7, 7) };
-    await expect(client().signerHasPendingTransactions()).resolves.toBe(false);
-  });
-
-  it("throws when the count cannot be read", async () => {
-    answers = { eth_getTransactionCount: failing };
-    await expect(client().signerHasPendingTransactions()).rejects.toThrow();
   });
 });
 
@@ -174,27 +151,56 @@ describe.each([4, 6])("Receiver with a %i-word getBatch response", words => {
     [root, manifestHash, 3, 123n]) + "0".repeat((words - 4) * 64);
   const empty = `0x${"0".repeat(words * 64)}`;
 
-  function script(result: string, latestPaused = true) {
+  function callTag(input: unknown, selector: unknown) {
+    if (selector && typeof selector === "object") {
+      if (!("blockHash" in selector) || !("requireCanonical" in selector) || selector.requireCanonical !== true) return null;
+      return selector.blockHash === HASH ? "0x10" : selector.blockHash === manifestHash ? "0x11" : null;
+    }
+    return selector === "latest" && (input as { data: string }).data === getBatch ? "latest" : null;
+  }
+
+  function script(result: string, latestPaused = true, finalizedPaused = true, canonical = HASH, latestEpoch = 1n, latestBatch = result) {
     const reads: string[] = [];
     answers = {
       eth_blockNumber: { result: "0x10" },
-      eth_getBlockByNumber: ([tag]) => tag === "finalized" || tag === "0x10"
-        ? { result: { number: "0x10", timestamp: "0x80", transactions: [] } } : notScripted,
+      eth_getBlockByNumber: ([tag]) => tag === "latest" || tag === "0x11"
+        ? { result: { number: "0x11", hash: manifestHash, parentHash: HASH, timestamp: "0x81", transactions: [] } }
+        : tag === "finalized" || tag === "0x10"
+        ? { result: { number: "0x10", hash: tag === "finalized" ? HASH : canonical, parentHash: root, timestamp: "0x80", transactions: [] } } : notScripted,
       eth_getLogs: { result: [] },
-      eth_call: ([input, tag]) => {
+      eth_call: ([input, selector]) => {
+        const tag = callTag(input, selector);
+        if (!tag) return notScripted;
         const { to, data } = input as { to: string; data: string };
         if (to.toLowerCase() !== receiver) return notScripted;
         if (data === getBatch) {
           reads.push(`batch:${tag}`);
-          return { result };
+          return { result: tag === "0x11" ? latestBatch : result };
+        }
+        if (data === toFunctionSelector("expectedWorkflowId()")) return { result: HASH };
+        if (data === toFunctionSelector("workflowEpoch()")) {
+          return { result: toHex(tag === "0x11" ? latestEpoch : 1n, { size: 32 }) };
         }
         if (data !== toFunctionSelector("paused()")) return notScripted;
         reads.push(`paused:${tag}`);
-        return { result: toHex(tag === "0x10" || latestPaused ? 1n : 0n, { size: 32 }) };
+        return { result: toHex((tag === "0x10" ? finalizedPaused : latestPaused) ? 1n : 0n, { size: 32 }) };
       },
     };
     return reads;
   }
+
+  it("pins live binding calls to the latest canonical hash", async () => {
+    script(empty, false);
+    expect(await readCreReceiverBinding(url, receiver as Hex)).toEqual({ workflowId: HASH.slice(2), workflowEpoch: "1" });
+  });
+
+  it("rejects distinct cutover heights with a shared parent", async () => {
+    script(empty);
+    answers.eth_getBlockByNumber = ([tag]) => ({ result: tag === "latest" || tag === "0x12"
+      ? { number: "0x12", hash: manifestHash, parentHash: root, transactions: [] }
+      : { number: "0x10", hash: HASH, parentHash: root, transactions: [] } });
+    expect(await client().canMoveCreBatch!(HASH, receiver)).toBe(false);
+  });
 
   it("reconciles an existing commitment and refuses to move it", async () => {
     const reads = script(committed);
@@ -204,13 +210,41 @@ describe.each([4, 6])("Receiver with a %i-word getBatch response", words => {
     expect(reads.sort()).toEqual(["batch:0x10", "batch:latest", "paused:0x10"]);
   });
 
+  it("does not authorize a send or a move on a partially empty commitment", async () => {
+    script(encodeAbiParameters(parseAbiParameters("bytes32, bytes32, uint32, uint64"),
+      [toHex(0n, { size: 32 }), manifestHash, 3, 0n]) + "0".repeat((words - 4) * 64));
+    const worker = client();
+    let observed = false;
+    await expect(worker.anchoredBatch(HASH, receiver, () => { observed = true; })).rejects.toThrow("Inconsistent empty");
+    expect(observed).toBe(true);
+    await expect(worker.canMoveCreBatch!(HASH, receiver)).rejects.toThrow("Inconsistent empty");
+  });
+
+  it("refuses cutover after a pause cycle or a new commitment", async () => {
+    script(empty, true, true, HASH, 3n);
+    await expect(client().canMoveCreBatch!(HASH, receiver)).resolves.toBe(false);
+    script(empty, true, true, HASH, 1n, committed);
+    await expect(client().canMoveCreBatch!(HASH, receiver)).resolves.toBe(false);
+  });
+
+  it("refuses cutover if the finalized block changes after the pinned reads", async () => {
+    script(empty, true, true, manifestHash);
+    await expect(client().canMoveCreBatch!(HASH, receiver)).resolves.toBe(false);
+  });
+
+  it("refuses cutover when a pause at latest has not finalized", async () => {
+    const reads = script(empty, true, false);
+    await expect(client().canMoveCreBatch!(HASH, receiver)).resolves.toBe(false);
+    expect(reads.sort()).toEqual(["batch:0x10", "paused:0x10"]);
+  });
+
   it("requires an absent batch and a pause at finality and at the latest block", async () => {
     const worker = client();
     for (const paused of [false, true]) {
       const reads = script(empty, paused);
       await expect(worker.anchoredBatch(HASH, receiver)).resolves.toBeNull();
       await expect(worker.canMoveCreBatch!(HASH, receiver)).resolves.toBe(paused);
-      expect(reads.sort()).toEqual(["batch:0x10", "batch:latest", "paused:0x10", "paused:latest"]);
+      expect(reads.sort()).toEqual(["batch:0x10", "batch:0x11", "batch:latest", "paused:0x10", "paused:0x11"]);
     }
   });
 });

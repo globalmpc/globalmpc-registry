@@ -4,8 +4,6 @@ import {
   chainEnvironmentOf,
   sameChainEnvironment,
   describeChains,
-  EOA_ANCHOR_ELIGIBLE_CHAIN_IDS,
-  isEoaAnchorEligibleChainId,
   isSupportedChainId,
   parseSupportedChainId,
   SUPPORTED_CHAIN_IDS,
@@ -37,30 +35,6 @@ describe("parsing a configured chain ID", () => {
       expect(parseSupportedChainId(raw), JSON.stringify(raw)).toBeNull();
     }
   });
-});
-
-describe("chains where EOA anchoring may be enabled", () => {
-  it("is only the testnet and the local chain", () => {
-    expect([...EOA_ANCHOR_ELIGIBLE_CHAIN_IDS].sort()).toEqual([31337]);
-    expect(isEoaAnchorEligibleChainId(97)).toBe(false);
-    expect(isEoaAnchorEligibleChainId(31337)).toBe(true);
-  });
-
-  it("never includes mainnet", () => {
-    // The Safe multisig holds the submitter role on mainnet; a solo signer would bypass it.
-    expect(isEoaAnchorEligibleChainId(56)).toBe(false);
-    expect(isEoaAnchorEligibleChainId(5611)).toBe(false);
-  });
-
-  it("is a subset of the supported chains", () => {
-    for (const id of EOA_ANCHOR_ELIGIBLE_CHAIN_IDS) expect(isSupportedChainId(id)).toBe(true);
-  });
-});
-
-it("names each chain in messages", () => {
-  expect(describeChains(SUPPORTED_CHAIN_IDS)).toBe(
-    "56 (BSC mainnet), 97 (BSC testnet), 31337 (local chain)",
-  );
 });
 
 describe("the environment of a chain", () => {

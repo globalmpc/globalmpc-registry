@@ -1,3 +1,7 @@
+import Fastify from "fastify";
+import type postgres from "postgres";
+import { registerHealthRoutes } from "../src/routes/health.js";
+import { recordHeartbeat } from "@mpc/db";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -45,6 +49,32 @@ describe("metrics registry", () => {
     expect(metrics.render()).not.toContain('mpc_outbox_pending{state="all"} 7');
   });
 
+
+  it("drops cached readiness on a failed refresh and recovers on the next scrape", async () => {
+    const server = Fastify();
+    let fail = false;
+    const sql = async (query: TemplateStringsArray) => {
+      if (query[0]?.includes("operational_gauges")) return [];
+      if (fail) throw new Error("unavailable");
+      return [{ label: "anchor", status: null, age: "5" }];
+    };
+    await registerHealthRoutes(server, sql as unknown as postgres.Sql, createMetricsRegistry(), () => true, 56, true);
+    const scrape = async () => (await server.inject({ method: "GET", url: "/metrics" })).body;
+    try {
+      expect(await scrape()).toContain('mpc_worker_seconds_since_heartbeat{state="anchor"} 5');
+      fail = true;
+      const failed = await scrape();
+      expect(failed).toContain("mpc_gauge_scrape_failed_total 1");
+      expect(failed).not.toContain("mpc_worker_");
+      expect(failed).toContain('mpc_gauge_refresh_success{state="all"} 0');
+      fail = false;
+      const recovered = await scrape();
+      expect(recovered).toContain('mpc_gauge_refresh_success{state="all"} 1');
+      expect(recovered).toContain('mpc_worker_binding_unavailable{state="anchor"} 0');
+    } finally {
+      await server.close();
+    }
+  });
 
   it("counts requests and response time", () => {
     const metrics = createMetricsRegistry();
@@ -96,6 +126,70 @@ describeDb("metrics endpoint", () => {
   afterAll(async () => {
     await app.close();
     await fx.close();
+  });
+
+  it.each(["true", "false"])("isolates the configured chain with submissions enabled=%s", async enabled => {
+    const target = await buildServer(loadConfig(testEnv({
+      CHAIN_ID: "56", ANCHOR_SUBMISSION_CHAIN_ID: "56", ANCHOR_SUBMISSIONS_ENABLED: enabled,
+    })), fx.appSql);
+    const scrape = async () => (await target.inject({ method: "GET", url: "/metrics" })).body;
+    try {
+      const initial = await scrape();
+      expect(initial).toContain('mpc_worker_expected{state="anchor"} 1');
+      expect(initial).not.toContain('mpc_worker_seconds_since_heartbeat{state="anchor"}');
+      expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 97 })).toBe(true);
+      expect(await scrape()).not.toContain('mpc_worker_seconds_since_heartbeat{state="anchor"}');
+      expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 56, status: "binding_unavailable" })).toBe(true);
+      await fx.sql`UPDATE core.worker_heartbeats SET detail = jsonb_set(detail, '{chains,56,seen}', '1') WHERE worker_kind = 'anchor'`;
+      expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 97 })).toBe(true);
+      const stale = await scrape();
+      expect(stale).toContain('mpc_worker_binding_unavailable{state="anchor"} 1');
+      expect(stale).toMatch(/mpc_worker_seconds_since_heartbeat\{state="anchor"\} \d{9,}/);
+      expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 56 })).toBe(true);
+      expect(await scrape()).toContain('mpc_worker_binding_unavailable{state="anchor"} 0');
+      // A rolling restart can leave an unscoped heartbeat from an older binary.
+      await fx.sql`UPDATE core.worker_heartbeats SET detail = '{"handled":1}', last_seen_at = now() WHERE worker_kind = 'anchor'`;
+      expect(await scrape()).not.toContain('mpc_worker_seconds_since_heartbeat{state="anchor"}');
+      expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 56 })).toBe(true);
+      expect(await scrape()).toContain('mpc_worker_seconds_since_heartbeat{state="anchor"}');
+    } finally {
+      await target.close();
+      await fx.sql`DELETE FROM core.worker_heartbeats WHERE worker_kind = 'anchor'`;
+    }
+  });
+
+  it("keeps the anchor heartbeat visible across retirement and restart", async () => {
+    const age = (output: string) => Number(
+      /^mpc_worker_seconds_since_heartbeat\{state="anchor"\} (\d+)$/m.exec(output)?.[1],
+    );
+    const scrape = async (expected: string) => {
+      const instance = await buildServer(loadConfig({
+        ...testEnv(), ANCHOR_SUBMISSION_CHAIN_ID: "97", ANCHOR_SUBMISSIONS_ENABLED: "false", ANCHOR_WORKER_EXPECTED: expected,
+      }), fx.appSql);
+      try {
+        return (await instance.inject({ method: "GET", url: "/metrics" })).body;
+      } finally {
+        await instance.close();
+      }
+    };
+    expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 97 })).toBe(true);
+    await fx.sql`UPDATE core.worker_heartbeats SET detail = jsonb_set(detail, '{chains,97,seen}', '1') WHERE worker_kind = 'anchor'`;
+    try {
+      const standalone = (await app.inject({ method: "GET", url: "/metrics" })).body;
+      expect(standalone).not.toContain("mpc_worker_expected");
+      for (const expected of ["false", "true"]) {
+        const output = await scrape(expected);
+        expect(output).toContain(`mpc_worker_expected{state="anchor"} ${expected === "true" ? 1 : 0}`);
+        expect(age(output)).toBeGreaterThanOrEqual(3600);
+      }
+      expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 97, status: "binding_unavailable" })).toBe(true);
+      expect(age(await scrape("true"))).toBeLessThan(300);
+      expect(await scrape("true")).toContain('mpc_worker_binding_unavailable{state="anchor"} 1');
+      expect(await recordHeartbeat(fx.sql, "anchor", { chainId: 97 })).toBe(true);
+      expect(await scrape("true")).toContain('mpc_worker_binding_unavailable{state="anchor"} 0');
+    } finally {
+      await fx.sql`DELETE FROM core.worker_heartbeats WHERE worker_kind = 'anchor'`;
+    }
   });
 
   it("is readable without authentication", async () => {

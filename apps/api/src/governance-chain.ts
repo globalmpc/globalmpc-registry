@@ -55,16 +55,31 @@ export function createGovernanceChain(config: AppConfig): GovernanceChain | unde
 
   const client: PublicClient = createPublicClient({ transport: http(rpcUrl), chain });
 
+  async function verifyNetwork() {
+    if (await client.getChainId() !== config.chainId) throw new Error("Governance RPC chain mismatch");
+  }
+
   return {
     chainId: config.chainId,
     tokenAddress: config.governanceTokenAddress,
     confirmationDepth: config.governanceConfirmationDepth,
 
     async headBlockNumber() {
+      await verifyNetwork();
       return Number(await client.getBlockNumber());
     },
 
+    async finalizedBlockNumber() {
+      await verifyNetwork();
+      const block = await client.getBlock({ blockTag: "finalized" });
+      if (typeof block.number !== "bigint" || !/^0x[0-9a-f]{64}$/i.test(block.hash ?? "") || /^0x0+$/i.test(block.hash)) {
+        throw new Error("Invalid finalized block");
+      }
+      return Number(block.number);
+    },
+
     async readBalance({ tokenAddress, walletAddress, blockNumber }) {
+      await verifyNetwork();
       // Specifying `blockNumber` makes it an archive lookup. If the node does not support it,
       // it throws, and the caller records that as "unknown".
       return client.readContract({
@@ -77,6 +92,7 @@ export function createGovernanceChain(config: AppConfig): GovernanceChain | unde
     },
 
     async readTotalSupply({ tokenAddress, blockNumber }) {
+      await verifyNetwork();
       // Reading failure as 0 makes quorum pass unconditionally. Same principle as balances.
       return client.readContract({
         address: tokenAddress as Hex,

@@ -25,7 +25,7 @@ describeDb("public unified search", () => {
 
   beforeAll(async () => {
     fx = await setupFixture();
-    app = await buildServer(loadConfig(testEnv()), fx.appSql);
+    app = await buildServer(loadConfig(testEnv({ ANCHOR_SUBMISSION_CHAIN_ID: "97" })), fx.appSql);
     operator = await signIn(app, fx.operatorA);
 
     const approver = await signIn(app, fx.disclosureApproverA);

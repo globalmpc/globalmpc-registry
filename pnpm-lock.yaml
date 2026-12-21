@@ -287,6 +287,9 @@ importers:
       '@mpc/api-contract':
         specifier: workspace:*
         version: link:../api-contract
+      '@mpc/config':
+        specifier: workspace:*
+        version: link:../config
       core-js-pure:
         specifier: 3.51.0
         version: 3.51.0

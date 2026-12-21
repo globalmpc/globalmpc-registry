@@ -7,3 +7,8 @@ dev:
   rpcs:
     - chain-name: binance_smart_chain-testnet
       url: https://bsc-testnet-dataseed.bnbchain.org
+
+production:
+  rpcs:
+    - chain-name: binance_smart_chain-mainnet
+      url: https://bsc-rpc.publicnode.com

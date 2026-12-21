@@ -20,8 +20,10 @@ const KEY = /0x[0-9a-fA-F]{64}/g;
 
 /** Read only literal key expressions, never execute imported test code or treat hashes as keys. */
 function signingFixtureKeys(source: string): `0x${string}`[] {
+  source = source.replace(/["']0x["']\s*\+\s*["']([0-9a-fA-F]{2})["']\.repeat\(32\)/g,
+    (_, byte: string) => `"0x${byte.repeat(32)}"`);
   const expression = '(?:["\']0x[0-9a-fA-F]{64}["\']|`0x\\$\\{["\'][0-9a-fA-F]{2}["\']\\.repeat\\(32\\)\\}`)';
-  const context = '(?:privateKeyToAccount\\(\\s*|(?:const|let)\\s+\\w*(?:KEY|Key)\\s*=\\s*|\\b[A-Z_]*PRIVATE_KEY\\s*:\\s*)';
+  const context = '(?:privateKeyToAccount\\(\\s*|(?:const|let)\\s+\\w*(?:KEY|Key)\\s*=\\s*|\\b(?:[A-Z_]*PRIVATE_KEY|privateKey)\\s*:\\s*)';
   return Array.from(source.matchAll(new RegExp(context + '(' + expression + ')', 'g')), (match): `0x${string}` => {
     const literal = match[1]!;
     const repeated = literal.match(/\$\{["']([0-9a-fA-F]{2})["']\.repeat\(32\)\}/);
@@ -32,7 +34,7 @@ function signingFixtureKeys(source: string): `0x${string}`[] {
 function testSources(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const file = join(directory, entry.name);
-    return entry.isDirectory() ? testSources(file) : /\.(?:ts|tsx)$/.test(entry.name) ? [file] : [];
+    return entry.isDirectory() ? testSources(file) : /\.(?:ts|tsx|mjs)$/.test(entry.name) ? [file] : [];
   });
 }
 
@@ -58,25 +60,24 @@ function committedFixtureKeys(): { source: string; key: `0x${string}` }[] {
       for (const key of line.match(KEY) ?? []) found.push({ source: file, key: key as `0x${string}` });
     }
   }
-  function collectTestFixtureKeys() {
-    for (const tree of ["apps", "packages"]) {
-      for (const entry of readdirSync(join(ROOT, tree), { withFileTypes: true })) {
-        const directory = join(ROOT, tree, entry.name, "test");
-        if (!entry.isDirectory()) continue;
-        // Not every workspace package has tests.
-        let files: string[];
-        try { files = testSources(directory); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
-        }
-        for (const file of files) {
-          for (const key of signingFixtureKeys(readFileSync(file, "utf8"))) found.push({ source: file.slice(ROOT.length + 1), key });
-        }
-      }
+  function collectTestFixtureKeys(directory: string) {
+    // Some packages have no tests and public exports omit CDK.
+    let files: string[];
+    try { files = testSources(directory); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && (error as NodeJS.ErrnoException).path === directory) return;
+      throw error;
+    }
+    for (const file of files) {
+      for (const key of signingFixtureKeys(readFileSync(file, "utf8"))) found.push({ source: file.slice(ROOT.length + 1), key });
     }
   }
 
-  collectTestFixtureKeys();
+  for (const tree of ["apps", "packages"]) {
+    for (const entry of readdirSync(join(ROOT, tree), { withFileTypes: true })) {
+      if (entry.isDirectory()) collectTestFixtureKeys(join(ROOT, tree, entry.name, "test"));
+    }
+  }
+  collectTestFixtureKeys(join(ROOT, "cdk/test"));
   for (const file of readdirSync(join(ROOT, "contracts", "test")).filter((name) => name.endsWith(".sol"))) {
     const source = `contracts/test/${file}`;
     // Solidity fixture keys are integers; addresses and arbitrary bytes32 values are excluded.
@@ -92,9 +93,17 @@ function committedFixtureKeys(): { source: string; key: `0x${string}` }[] {
 describe("public development keys", () => {
   it("distinguishes signing literals from hashes and generated keys", () => {
     const literal = `0x${"33".repeat(32)}`;
+    expect(signingFixtureKeys('CRE_TRIGGER_SIGNER_PRIVATE_KEY: "0x" + "ab".repeat(32)'))
+      .toEqual([`0x${"ab".repeat(32)}`]);
     expect(signingFixtureKeys(`const ROOT = "${literal}"; privateKeyToAccount(generatePrivateKey());`)).toEqual([]);
+    expect(signingFixtureKeys(`{ privateKey: "${literal}" }`)).toEqual([literal]);
     expect(signingFixtureKeys(`const SIGNER_KEY = "${literal}";`)).toEqual([literal]);
     expect(signingFixtureKeys('privateKeyToAccount(`0x${"11".repeat(32)}`)')).toEqual([`0x${"11".repeat(32)}`]);
+  });
+
+  it.each(["aa", "ab", "cd", "12"])("rejects public repeated-byte %s signers on both BSC networks", byte => {
+    const { address } = privateKeyToAccount(`0x${byte.repeat(32)}`);
+    for (const chain of [56, 97]) expect(() => assertNotDevKey("KEY", address, chain)).toThrow(/public development/);
   });
 
   it("include accounts 0–19 of the anvil/hardhat mnemonic", () => {
@@ -107,21 +116,18 @@ describe("public development keys", () => {
 
   it("leaves the example signer key empty without committed signing fixtures", () => {
     const example = readFileSync(join(ROOT, ".env.example"), "utf8");
-    expect(example.split(/\r?\n/).filter((line) => line.startsWith("ANCHOR_SIGNER_PRIVATE_KEY=")))
-      .toEqual(["ANCHOR_SIGNER_PRIVATE_KEY="]);
+    expect(example.split(/\r?\n/).filter((line) => line.startsWith("CRE_TRIGGER_SIGNER_PRIVATE_KEY=")))
+      .toEqual(["CRE_TRIGGER_SIGNER_PRIVATE_KEY="]);
     expect(committedFixtureKeys().some((fixture) => fixture.source === ".env.example")).toBe(false);
   });
 
   it("include every committed key fixture, refused off the local chain", () => {
     const fixtures = committedFixtureKeys();
-    // The scan service and anchor signer fixtures at least; an empty scan means the reader broke.
+    // The scan service and API signing fixtures at least; an empty scan means the reader broke.
     expect(fixtures.map((fixture) => fixture.source)).toEqual(
       expect.arrayContaining([
-        "config/local-secrets/anchor_signer_key",
         "config/local-secrets/scan_service_key",
-        "docker/docker-compose.yml",
         "apps/api/test/auth.test.ts",
-        "apps/anchor-worker/test/safe-client.test.ts",
         "contracts/test/DeployRegistryAnchor.t.sol",
       ]),
     );

@@ -34,8 +34,8 @@ describeDb("public anchor chain", () => {
 
   beforeAll(async () => {
     fx = await setupFixture();
-    local = await buildServer(loadConfig({ ...testEnv(), CHAIN_ID: "31337" }), fx.appSql);
-    testnet = await buildServer(loadConfig({ ...testEnv(), CHAIN_ID: "97" }), fx.appSql);
+    local = await buildServer(loadConfig({ ...testEnv({ ANCHOR_SUBMISSION_CHAIN_ID: "97" }), CHAIN_ID: "31337" }), fx.appSql);
+    testnet = await buildServer(loadConfig({ ...testEnv({ ANCHOR_SUBMISSION_CHAIN_ID: "97" }), CHAIN_ID: "97" }), fx.appSql);
 
     const operator = await signIn(local, fx.operatorA);
     const approver = await signIn(local, fx.disclosureApproverA);
@@ -69,7 +69,7 @@ describeDb("public anchor chain", () => {
     // The worker's outcome: the batch's transaction confirmed on the local chain.
     const [row] = await fx.sql<{ batch_id: string; chain_id: number }[]>`
       UPDATE chain.transactions t
-      SET state = 'confirmed', tx_hash = ${txHash}, block_number = 42, block_hash = ${`0x${"cd".repeat(32)}`}
+      SET chain_id = 31337, state = 'confirmed', tx_hash = ${txHash}, block_number = 42, block_hash = ${`0x${"cd".repeat(32)}`}
       FROM chain.anchor_batch_leaves l
       WHERE l.entry_version_id = ${entryVersionId} AND t.batch_id = l.batch_id
       RETURNING t.batch_id, t.chain_id
@@ -134,14 +134,21 @@ describeDb("public anchor chain", () => {
   });
 
   it("only the latest transaction of the batch decides, the same row as the hash", async () => {
-    // A replacement sent later on another chain is what the proof now references.
+    // Tied timestamps use the higher UUID, including searches by the earlier hash.
     const replacement = `0x${randomUUID().replaceAll("-", "")}${randomUUID().replaceAll("-", "")}`;
     await fx.sql`
       INSERT INTO chain.transactions (id, batch_id, intent_key, chain_id, tx_hash, created_at)
-      SELECT ${randomUUID()}, b.id, ${`replace-${randomUUID()}`}, 97, ${replacement}, now() + interval '1 second'
-      FROM chain.anchor_batches b WHERE b.id = ${batchRowId}
+      SELECT 'ffffffff-ffff-ffff-ffff-ffffffffffff', batch_id, ${`replace-${randomUUID()}`}, 97, ${replacement}, created_at
+      FROM chain.transactions WHERE batch_id = ${batchRowId}
     `;
     const proof = await proofOf(testnet);
     expect(proof).toMatchObject({ chainId: 97, transactionHash: replacement });
+    expect((await searchOf(testnet)).matches).toContainEqual(
+      expect.objectContaining({ entryVersionId, chainId: 97, transactionHash: replacement }),
+    );
+    // Creation time takes precedence over ID when it differs.
+    await fx.sql`UPDATE chain.transactions SET created_at = created_at - interval '1 second'
+      WHERE batch_id = ${batchRowId} AND tx_hash = ${replacement}`;
+    expect(await proofOf(testnet)).toMatchObject({ chainId: 31337, transactionHash: txHash });
   });
 });

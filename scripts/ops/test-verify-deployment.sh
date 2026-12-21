@@ -74,7 +74,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/metrics":
             if scenario == "protected":
                 return self.send(401, b"unauthorized")
-            body = METRICS_NO_ANCHOR if scenario == "no-anchor" else METRICS_ALL
+            body = METRICS_NO_ANCHOR if scenario in ("no-anchor", "retired", "expected") else METRICS_ALL
+            if scenario in ("retired", "retired-stale", "retired-scan"):
+                body += b'mpc_worker_expected{state="anchor"} 0\n'
+            if scenario in ("retired-stale", "stale"):
+                body = body.replace(b'anchor"} 5', b'anchor"} 900')
+            if scenario == "retired-scan":
+                body = body.replace(b'scan"} 7', b'scan"} 900')
+            if scenario in ("binding", "binding-active", "retired-stale"):
+                body += b'mpc_worker_binding_unavailable{state="anchor"} 1\n'
+            if scenario in ("expected", "binding-active"):
+                body += b'mpc_worker_expected{state="anchor"} 1\n'
             return self.send(200, body)
         return self.send(404, NOT_FOUND, "text/html")
 
@@ -124,6 +134,13 @@ run web-404   0 0 '\[unknown\] /health/ready 404 .*not exposed'
 run healthy   0 0 '\[ok\]      anchor worker alive'
 # A real answer that says something is wrong is still a problem.
 run no-anchor 1 1 'No anchor worker signal'
+run expected 1 1 'No anchor worker signal'
+run binding 1 1 'CRE Receiver binding unavailable'
+run binding-active 1 1 'CRE Receiver binding unavailable'
+run stale 1 1 'anchor worker signal 900s'
+run retired 0 0 'anchor worker intentionally disabled'
+run retired-stale 0 0 'anchor worker intentionally disabled'
+run retired-scan 1 1 'scan worker signal 900s'
 run not-ready 1 1 '/health/ready 503'
 # A 5xx is the stack failing to answer (e.g. the proxy cannot reach a dead API) — a problem,
 # not unknown.

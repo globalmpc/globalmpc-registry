@@ -110,6 +110,13 @@ describeDb("destination-bound CRE report observations", () => {
     expect(reserved.headers["cache-control"]).toBe("no-store");
     expect(reserved.json()).toEqual({ batchId, root, manifestHash, recordCount: 2, schemaVersion: 1 });
     expect((await lookup(`0x${"34".repeat(20)}`)).statusCode).toBe(404);
+    const nextId = randomUUID();
+    await fx.sql`INSERT INTO chain.transactions (id, batch_id, intent_key, chain_id, state, created_at)
+      SELECT ${nextId}, batch_id, ${randomUUID()}, 56, 'failed', created_at + interval '1 second'
+      FROM chain.transactions WHERE id = ${txId}`;
+    expect((await lookup()).statusCode).toBe(404);
+    await fx.sql`DELETE FROM chain.transactions WHERE id = ${nextId}`;
+    expect((await lookup()).statusCode).toBe(200);
     await fx.sql`UPDATE chain.transactions SET cre_lookup_until=now() - interval '1 second' WHERE id=${txId}`;
     expect((await lookup()).statusCode).toBe(404);
   });

@@ -305,7 +305,7 @@ export async function loadExportRecords(
           JOIN chain.anchor_batches b ON b.id = l.batch_id
           LEFT JOIN LATERAL (
             SELECT state::text, tx_hash, block_number, chain_id FROM chain.transactions
-            WHERE batch_id = b.id ORDER BY created_at DESC LIMIT 1
+            WHERE batch_id = b.id ORDER BY created_at DESC, id DESC LIMIT 1
           ) t ON true
           WHERE l.entry_version_id = ANY(${versionIds}::uuid[])
           ORDER BY l.entry_version_id, b.created_at

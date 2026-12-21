@@ -1,7 +1,8 @@
 import { createCreTrigger } from "./cre-trigger.js";
 import postgres from "postgres";
 import {
-  loadWorkerAnchorConfig,
+  checkWorkflowBinding,
+  loadCreAnchorConfig,
   missingContractCode,
   rpcChainMismatch,
   unansweredFinalityTag,
@@ -11,10 +12,7 @@ import {
   chainBacklog,
   extendReorgWatch,
   otherChainsInFlight,
-  processChainMoves,
-  registerAnchorContract,
   shouldBackOff,
-  stepOnce,
   stepCreOnce,
 } from "./anchor-submitter.js";
 import {
@@ -23,11 +21,8 @@ import {
   createViemChainClient,
   rpcAnswersBlockTag,
   rpcChainId,
-  signerAddress,
 } from "./viem-chain-client.js";
-import { createSafeClient } from "./safe-client.js";
 import { createRedactor } from "./redact-urls.js";
-import { eoaSubmissionAllowed } from "./anchor-state.js";
 
 /**
  * Anchor submission loop.
@@ -43,19 +38,16 @@ function emit(record: Record<string, unknown>): void {
   console.log(JSON.stringify(record));
 }
 
-function loadConfig(): ReturnType<typeof loadWorkerAnchorConfig> {
+function loadConfig(): ReturnType<typeof loadCreAnchorConfig> {
   try {
-    return loadWorkerAnchorConfig(process.env);
+    return loadCreAnchorConfig(process.env);
   } catch (error) {
     process.stderr.write(`${String(error instanceof Error ? error.message : error)}\n`);
     process.exit(1);
   }
 }
 const loaded = loadConfig();
-// Logs and stored errors leave the host, and the RPC URL — or the Safe service URL — may carry the
-// provider's API key. Every error this process prints or stores passes through this one redactor,
-// carried on the configuration so the submitter uses the same one.
-const redact = createRedactor([loaded.rpcUrl, loaded.safeServiceUrl]);
+const redact = createRedactor([loaded.rpcUrl]);
 const config = { ...loaded, redact };
 
 // Before opening anything, confirm the endpoint serves CHAIN_ID. An unreachable endpoint also stops
@@ -73,7 +65,7 @@ try {
   if (missing) throw new Error(missing);
   // Then that it answers the finality tag. Without it nothing is ever confirmed. A failed read
   // refuses too, with its own message; the restart policy retries.
-  if (config.finalityTag !== "none") {
+  {
     const unanswered = unansweredFinalityTag(
       config.chainId,
       config.finalityTag,
@@ -92,39 +84,12 @@ try {
 // second, so the outage risk outweighs the gain from prepared plans.
 const sql = postgres(config.databaseUrl, { onnotice: () => {}, prepare: false });
 
-// Register the configured contract for this chain before sending anything to it, so a later chain
-// move asks it even after no row names it (0107). Without that record a move could anchor a batch
-// a second time, so a failure stops here like the checks above; the restart policy retries.
-try {
-  await registerAnchorContract(sql, config.chainId, config.contractAddress);
-} catch (error) {
-  process.stderr.write(`anchor contract registration failed: ${redact(String(error))}\n`);
-  await sql.end({ timeout: 5 }).catch(() => {});
-  process.exit(1);
-}
 const chain = createViemChainClient({
   rpcUrl: config.rpcUrl,
   chainId: config.chainId,
   contractAddress: config.contractAddress as `0x${string}`,
-  ...(config.signerPrivateKey ? { signerPrivateKey: config.signerPrivateKey } : {}),
   logLookbackBlocks: config.logLookbackBlocks,
 });
-
-/**
- * Safe integration.
- *
- * With an address but no service URL, proposals are kept in the DB only — nobody can sign them,
- * so that configuration stands as a marker that "the proposal path is not ready".
- */
-const safe =
-  config.safeAddress && config.safeServiceUrl && config.signerPrivateKey
-    ? createSafeClient({
-        serviceUrl: config.safeServiceUrl,
-        chainId: config.chainId,
-        proposerPrivateKey: config.signerPrivateKey,
-      })
-    : undefined;
-
 let running = true;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
@@ -139,20 +104,9 @@ emit({
   msg: "anchor.worker.started",
   chainId: config.chainId,
   contractAddress: config.contractAddress,
-  // The address is public. The private key is never printed anywhere.
-  signer: config.signerPrivateKey ? signerAddress(config.signerPrivateKey) : null,
   confirmationDepth: config.confirmationDepth,
   finalityTag: config.finalityTag,
-  // Whether this chain allows direct EOA submission. Otherwise only Safe proposals are created.
-  submissionMode: config.creTrigger ? "cre" : eoaSubmissionAllowed(config.chainId, config.eoaAllowedChainIds)
-    ? "eoa"
-    : config.safeAddress
-      ? "safe_proposal"
-      : "blocked",
-  safeAddress: config.safeAddress,
-  // Whether a Safe service is set, nothing of the URL itself: a hosted service can carry an API key
-  // in its path, query or even its hostname, and these logs are shipped off the host.
-  safeService: config.safeServiceUrl ? "configured" : null,
+  submissionMode: "cre",
 });
 
 // Once a minute at most: passes come back to back when busy, and the count changes slowly.
@@ -160,10 +114,7 @@ const OTHER_CHAIN_WARNING_INTERVAL_MS = 60_000;
 let lastOtherChainWarning = Number.NEGATIVE_INFINITY;
 
 /**
- * After a `CHAIN_ID` change the old chain's unsettled rows and open sends have no watcher here. Say
- * so at startup and on every pass — busy or idle, since a busy worker may never be idle — so a chain
- * move is not finished while proofs on the old chain are still open or its sends' gas is still
- * unrecorded.
+ * Warn even when the queue is busy, since this worker cannot watch other chains.
  */
 async function warnOtherChainsInFlight(chainId: number, reorgWatchMs: number): Promise<void> {
   if (Date.now() - lastOtherChainWarning < OTHER_CHAIN_WARNING_INTERVAL_MS) return;
@@ -210,94 +161,49 @@ async function extendWatchedRows(): Promise<void> {
   }
 }
 
-const CHAIN_MOVE_INTERVAL_MS = 60_000;
-/** How long shutdown waits for a run of chain moves still going before closing the database. */
-const CHAIN_MOVE_SHUTDOWN_WAIT_MS = 10_000;
-let lastChainMoves = Number.NEGATIVE_INFINITY;
-let chainMovesInFlight: Promise<void> | undefined;
-
-/**
- * Carries out chain moves requested off this chain (`processChainMoves`): only this worker can ask
- * this chain whether it holds the batch. Started at most once a minute — a move waits for a
- * person's request anyway — and never in the way of the pass: it runs beside the loop, so a slow
- * node (up to ten requests, each several RPC reads) cannot hold back the step or the heartbeat past
- * the health check's window and get the task replaced. One run at a time: the next starts only
- * once this one has ended, however long it took. A failure is logged under its own message, and
- * each request left waiting is looked at again on the next run.
- *
- * Running beside the step changes nothing for a row: replicas already run both at once, and a
- * move is made only in a transaction that locks the row and checks it is exactly as it was read
- * (`updated_at` included), with no send or proposal of it appearing since.
- */
-function carryOutChainMoves(): void {
-  if (chainMovesInFlight) return;
-  if (Date.now() - lastChainMoves < CHAIN_MOVE_INTERVAL_MS) return;
-  lastChainMoves = Date.now();
-  chainMovesInFlight = processChainMoves(sql, chain, config, emit)
-    .then(
-      () => undefined,
-      (error: unknown) => {
-        emit({ level: "error", msg: "anchor.chain_move.failed", error: redact(String(error)) });
-      },
-    )
-    .finally(() => {
-      chainMovesInFlight = undefined;
-    });
-}
-
-/**
- * At shutdown, lets a run of chain moves still going finish before the database closes, for a
- * while. Cutting it off is safe — no row is locked while the chain is asked, and a decision is one
- * transaction — so a run held up by a slow node does not hold up the stop.
- */
-async function settleChainMoves(): Promise<void> {
-  if (!chainMovesInFlight) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    chainMovesInFlight,
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, CHAIN_MOVE_SHUTDOWN_WAIT_MS);
-    }),
-  ]);
-  clearTimeout(timer);
-}
-
 const creConfig = config.creTrigger;
 let bindingRetryAfter = 0;
-const prepareCreTrigger = creConfig && (async () => {
+let nextBindingProbe = 0;
+const prepareCreTrigger = async () => {
   if (Date.now() < bindingRetryAfter) return undefined;
   try {
-    const binding = await readCreReceiverBinding(config.rpcUrl, config.contractAddress as `0x${string}`);
-    return createCreTrigger({ ...creConfig, ...binding });
+    const identity = await readCreReceiverBinding(config.rpcUrl, config.contractAddress as `0x${string}`);
+    checkWorkflowBinding(config.workflowBinding, identity);
+    const trigger = createCreTrigger({ ...creConfig, ...identity });
+    bindingRetryAfter = 0;
+    nextBindingProbe = Date.now() + 60_000;
+    return trigger;
   } catch (error) {
     bindingRetryAfter = Date.now() + 15_000;
     throw error;
   }
-});
+};
 await warnOtherChainsInFlight(config.chainId, config.reorgWatchMs);
 
 while (running) {
   try {
+    const mismatch = rpcChainMismatch(config.chainId, await rpcChainId(config.rpcUrl));
+    if (mismatch) throw new Error(mismatch);
+    if (!running) break;
     await extendWatchedRows();
-    if (!prepareCreTrigger) carryOutChainMoves();
-    const result = prepareCreTrigger
-      ? await stepCreOnce(sql, chain, config, emit, prepareCreTrigger)
-      : await stepOnce(sql, chain, config, emit, safe);
+    const result = await stepCreOnce(sql, chain, config, emit, prepareCreTrigger);
+
+    // Readiness also matters during a write freeze. Probe without sending
+    // until a successful read clears a previous outage, even on an idle queue.
+    if (Date.now() >= (bindingRetryAfter || nextBindingProbe)) {
+      await prepareCreTrigger().catch(() => emit({ level: "warn", msg: "anchor.cre.binding_unavailable" }));
+    }
 
     // Emit the signal even when the queue is empty — its purpose is to tell "nothing to submit"
     // apart from "worker is dead".
-    await heartbeat({ handled: result.handled });
+    await heartbeat({ chainId: config.chainId, handled: result.handled, ...(bindingRetryAfter !== 0 ? { status: "binding_unavailable" } : {}) });
     await warnOtherChainsInFlight(config.chainId, config.reorgWatchMs);
 
-    // Only a step that moved something runs the next one at once. A blocked step (cap reached,
-    // send or proposal failed, transaction still pending) sleeps like an empty queue does —
-    // otherwise it repeats the same RPC calls and UPDATEs until the condition clears.
+    // Wait for external progress when a trigger or transaction is pending.
     if (shouldBackOff(result)) {
       if (!result.handled) {
         const backlog = await chainBacklog(sql, config.chainId);
         if (backlog.needsAttention > 0) {
-          // Do not stay silent on what needs a human. reverted, dropped, and
-          // reconciliation-required do not resolve on their own.
           emit({ level: "warn", msg: "anchor.needs_attention", ...backlog });
         }
       }
@@ -309,6 +215,5 @@ while (running) {
   }
 }
 
-await settleChainMoves();
 emit({ level: "info", msg: "anchor.worker.stopped" });
 await sql.end();

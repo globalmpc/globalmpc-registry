@@ -1,61 +1,34 @@
 import {
   createPublicClient,
-  encodeEventTopics,
-  encodeFunctionData,
+  decodeEventLog,
   http,
-  keccak256,
   parseAbi,
-  serializeTransaction,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
   type Hex,
   type PublicClient,
+  type TransactionReceipt,
 } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
 import {
-  feeCeilingOf,
   type AnchoredBatch,
   type ChainClient,
-  type FeeQuote,
-  type PreparedSend,
-  type SendRootInput,
-  type SubmitRootInput,
 } from "./anchor-submitter.js";
-import type { Observation } from "./anchor-state.js";
-import {
-  chargesL1DataFee,
-  defaultLogLookbackBlocks,
-  GAS_PRICE_ORACLE_ADDRESS,
-  L1_FEE_RESERVE_MULTIPLIER,
-  LOG_SEARCH_CHUNK_BLOCKS,
-} from "./chain-profile.js";
+import { InvalidChainHeader, type Observation } from "./anchor-state.js";
 
-/**
- * ChainClient implemented with viem.
- *
- * The ABI holds only the `RegistryAnchorV1.submitRoot` signature. Importing the full ABI would
- * force this file to change with every contract change and expose functions the worker never
- * calls.
- *
- * **The private key never leaves this module.** Not in return values, logs, or error messages.
- */
+function isHash(value: unknown, allowZero = false): value is Hex {
+  return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value) && (allowZero || !/^0x0+$/.test(value));
+}
 
-export const SUBMIT_ROOT_ABI = [
-  {
-    type: "function",
-    name: "submitRoot",
-    stateMutability: "nonpayable",
-    inputs: [
-      { name: "batchId", type: "bytes32" },
-      { name: "root", type: "bytes32" },
-      { name: "manifestHash", type: "bytes32" },
-      { name: "schemaVersion", type: "string" },
-      { name: "recordCount", type: "uint32" },
-    ],
-    outputs: [],
-  },
-] as const;
+function emptyCommitment(batch: { root: string; manifestHash: string; recordCount: number; submittedAt: bigint }, onCommitment?: () => void) {
+  if (batch.submittedAt === 0n && batch.recordCount === 0 && /^0x0{64}$/.test(batch.root) && /^0x0{64}$/.test(batch.manifestHash)) return true;
+  onCommitment?.();
+  if (batch.submittedAt === 0n || batch.recordCount === 0 || /^0x0{64}$/.test(batch.root) || /^0x0{64}$/.test(batch.manifestHash)) {
+    throw new Error("Inconsistent empty Receiver commitment");
+  }
+  return false;
+}
 
+const LOG_SEARCH_CHUNK_BLOCKS = 5_000;
 /** Read side used for reconciliation: `getBatch` and the `RootSubmitted` event. */
 export const RECONCILE_ABI = [
   {
@@ -90,34 +63,10 @@ export const RECONCILE_ABI = [
   },
 ] as const;
 
-const ROOT_SUBMITTED_TOPIC = encodeEventTopics({ abi: RECONCILE_ABI, eventName: "RootSubmitted" })[0]!;
-
-const GAS_PRICE_ORACLE_ABI = [
-  {
-    type: "function",
-    name: "getL1Fee",
-    stateMutability: "view",
-    inputs: [{ name: "_data", type: "bytes" }],
-    outputs: [{ name: "", type: "uint256" }],
-  },
-] as const;
-
-/**
- * Nonce written into the transaction the L1 fee is priced on. The real one is read only when
- * signing; the fee grows with encoded size, and this encodes no shorter than any nonce the signer
- * will reach.
- */
-const PRICING_NONCE = 0xffffffff;
-
 export interface ViemChainClientOptions {
   readonly rpcUrl: string;
   readonly chainId: number;
   readonly contractAddress: Hex;
-  readonly signerPrivateKey?: Hex;
-  /**
-   * How many blocks back to look for a `RootSubmitted` log (`ANCHOR_LOG_LOOKBACK_BLOCKS`).
-   * Default: a day of the chain's blocks (`defaultLogLookbackBlocks`).
-   */
   readonly logLookbackBlocks?: number;
 }
 
@@ -128,40 +77,38 @@ export interface ViemChainClientOptions {
  * recorded with its hash, not this worker's current configuration — so the caller filters.
  */
 export function rootSubmissionsOf(
-  logs: readonly { readonly address: string; readonly topics: readonly (string | null)[] }[],
-): { contract: string; batchId: string; root: string }[] {
-  return logs
-    .filter(
-      (log) =>
-        log.topics[0]?.toLowerCase() === ROOT_SUBMITTED_TOPIC.toLowerCase() &&
-        typeof log.topics[1] === "string" &&
-        typeof log.topics[2] === "string",
-    )
-    .map((log) => ({
-      contract: log.address.toLowerCase(),
-      batchId: log.topics[1]!.toLowerCase(),
-      root: log.topics[2]!.toLowerCase(),
-    }));
+  logs: readonly { readonly address: string; readonly topics: readonly (string | null)[]; readonly data: string }[],
+): Extract<Observation, { kind: "receipt" }>["rootSubmissions"] {
+  return logs.flatMap((log) => {
+    if (log.topics.length !== 3 || log.topics.some(topic => !topic)) return [];
+    try {
+      const { args } = decodeEventLog({
+        abi: RECONCILE_ABI, eventName: "RootSubmitted", strict: true,
+        topics: log.topics as [Hex, Hex, Hex], data: log.data as Hex,
+      });
+      return [{
+        contract: log.address.toLowerCase(),
+        batchId: args.batchId.toLowerCase(),
+        root: args.root.toLowerCase(),
+        manifestHash: args.manifestHash.toLowerCase(),
+        recordCount: args.recordCount,
+        schemaVersion: args.schemaVersion,
+      }];
+    } catch {
+      // Unrelated or malformed logs cannot prove delivery.
+      return [];
+    }
+  });
 }
 
-/**
- * The receipt's L1 data fee. viem's default receipt formatter passes unknown fields through, so
- * it arrives as a hex quantity; an OP-stack formatter would hand a bigint.
- *
- * On a chain that charges the fee, a receipt without it throws instead of reading 0: the daily
- * cap would undercount every send while nothing looked wrong.
- */
-export function l1FeeOf(receipt: object, chainId: number): bigint {
-  const raw = (receipt as { l1Fee?: unknown }).l1Fee;
-  if (raw === undefined || raw === null) {
-    if (chargesL1DataFee(chainId)) {
-      throw new Error(`Receipt on chain ${chainId} carries no l1Fee`);
-    }
-    return 0n;
-  }
-  if (typeof raw === "bigint" && raw >= 0n) return raw;
-  if (typeof raw === "string" && /^0x[0-9a-fA-F]+$/.test(raw)) return BigInt(raw);
-  throw new Error(`Receipt on chain ${chainId} has an unreadable l1Fee`);
+// A range retry cannot repair transport, authorization or quota failures.
+function restrictedHistory(error: unknown, logs = false): boolean {
+  if (!(error instanceof Error) || error instanceof InvalidChainHeader) return false;
+  const message = error.message;
+  if (("status" in error && error.status === 429) || ("code" in error && error.code === 429)) return false;
+  if (/\b(?:http|status(?: code)?)[: ]+429\b|rate.limit|too many requests|quota|timeout|timed out|unauthorized|forbidden/i.test(message)) return false;
+  return /\bpruned\b|history (?:is )?(?:unavailable|expired)|historical (?:data|state) (?:is )?unavailable/i.test(message) ||
+    (logs && /block range (?:limit|too|exceed|is too)|too many (?:results|logs)|query returned more than|response size exceeded/i.test(message));
 }
 
 /** The reads `findSubmissionHash` makes; split out so the search can be tested on its own. */
@@ -169,7 +116,7 @@ export interface LogSearchReader {
   headBlockNumber(): Promise<bigint>;
   blockTimestamp(blockNumber: bigint): Promise<bigint>;
   /** Hashes of `RootSubmitted` logs for the batch in [fromBlock, toBlock]. */
-  submissionHashes(fromBlock: bigint, toBlock: bigint): Promise<readonly string[]>;
+  submissionHashes(fromBlock: bigint, toBlock: bigint, checkBudget: () => void): Promise<readonly string[]>;
 }
 
 /**
@@ -181,7 +128,7 @@ export interface LogSearchReader {
  *
  * - the contract stored the batch in a block with timestamp `submittedAt`, and timestamps never
  *   decrease, so once a searched range starts at a block older than that, the block was in it;
- * - at `lookbackBlocks`, a cost bound for a batch stored long ago.
+ * - at `lookbackBlocks`, a bound on the log ranges scanned around the submission time.
  *
  * Absence is concluded only when the searched head is newer than `submittedAt`. Behind a load
  * balancer `getBatch` and `eth_getLogs` can reach different nodes; one that lags has not yet seen
@@ -195,25 +142,138 @@ export async function findSubmissionHash(
   submittedAt: bigint,
   lookbackBlocks: number,
 ): Promise<string | null> {
+  // Leave room for the current RPC, the DB retry update and the worker heartbeat.
+  const deadline = performance.now() + 15_000;
+  function checkBudget() {
+    if (performance.now() >= deadline) throw new Error("RootSubmitted search time budget exhausted");
+  }
+  const timestamp = (height: bigint) => {
+    checkBudget();
+    return reader.blockTimestamp(height);
+  };
   const head = await reader.headBlockNumber();
   const span = BigInt(lookbackBlocks);
-  const oldest = head >= span ? head - span + 1n : 0n;
-  const chunk = BigInt(LOG_SEARCH_CHUNK_BLOCKS);
+  const windowStart = (end: bigint) => end >= span ? end - span + 1n : 0n;
+  let oldest = windowStart(head);
+  const chunk = BigInt(Math.min(LOG_SEARCH_CHUNK_BLOCKS, lookbackBlocks));
+  if (chunk <= 0n) throw new RangeError("Log lookback must be positive");
   const notFound = async (): Promise<null> => {
-    if ((await reader.blockTimestamp(head)) <= submittedAt) {
+    if ((await timestamp(head)) <= submittedAt) {
       throw new Error(
         `RootSubmitted search incomplete: the node's head block ${head} is not newer than the batch`,
       );
     }
     return null;
   };
+  // A log provider can retain less history than its header endpoint. Search
+  // newer halves first, never counting a failed range as evidence of absence.
+  async function retainedTimestamp(height: bigint) {
+    try {
+      return await timestamp(height);
+    } catch (error) {
+      if (!restrictedHistory(error)) throw error;
+      return null;
+    }
+  }
+  // Keep a hard request bound even for malformed providers with constant timestamps.
+  let splits = 0;
+  async function search(from: bigint, to: bigint): Promise<string | undefined> {
+    if (from > to) return undefined;
+    checkBudget();
+    try {
+      const hashes = new Set((await reader.submissionHashes(from, to, checkBudget)).map(hash => hash.toLowerCase()));
+      if (hashes.size > 1) throw new Error("Ambiguous RootSubmitted transaction hashes");
+      return hashes.values().next().value;
+    } catch (error) {
+      if (!restrictedHistory(error, true) || from === to || ++splits > 64) throw error;
+      return searchHalves(from, to);
+    }
+  }
+  async function searchHalves(from: bigint, to: bigint): Promise<string | undefined> {
+    const mid = (from + to) / 2n;
+    if (submittedAt > 0n) {
+      const start = await retainedTimestamp(from);
+      if (start !== null && start > submittedAt) return undefined;
+      const end = await retainedTimestamp(to);
+      if (end !== null && end < submittedAt) return undefined;
+      const time = mid === from ? start : await retainedTimestamp(mid);
+      if (time !== null && time < submittedAt) return search(mid + 1n, to);
+      if (time !== null && time > submittedAt) return search(from, mid - 1n);
+    }
+    return (await search(mid + 1n, to)) ?? search(from, mid);
+  }
+
+  async function retainedBracket(low: bigint, high: bigint) {
+    // A stride can cross the provider retention boundary. Find a readable
+    // lower bracket without treating unavailable history as absence.
+    let unavailable = low;
+    let newer = high + 1n;
+    while (newer - unavailable > 1n) {
+      checkBudget();
+      const mid = (newer + unavailable) / 2n;
+      const time = await retainedTimestamp(mid);
+      if (time === null) unavailable = mid;
+      else if (time > submittedAt) newer = mid;
+      else {
+        return { low: mid, lowerTime: time, high: newer - 1n };
+      }
+    }
+    return undefined;
+  }
+
+  async function historicalRange(from: bigint) {
+    // Bracket nearby commitments before requesting older archive headers.
+    let high = from - 1n;
+    let floor = oldest < from ? oldest : 0n;
+    let stride = chunk;
+    let low = from;
+    let lowerTime = 0n;
+    for (;;) {
+      low = low - stride > floor ? low - stride : floor;
+      try {
+        lowerTime = await timestamp(low);
+      } catch (error) {
+        if (!restrictedHistory(error)) throw error;
+        const bracket = await retainedBracket(low, high);
+        if (!bracket) throw error;
+        ({ low, high, lowerTime } = bracket);
+      }
+      if (low === 0n || lowerTime <= submittedAt) break;
+      high = low - 1n;
+      if (low === floor) floor = 0n;
+      stride *= 2n;
+    }
+    const lowerBound = low;
+    while (high - low >= chunk) {
+      const mid = (low + high + 1n) / 2n;
+      if (await timestamp(mid) <= submittedAt) low = mid;
+      else high = mid - 1n;
+    }
+    const start = windowStart(high);
+    return {
+      high,
+      oldest: lowerBound > start && lowerTime < submittedAt ? lowerBound : start,
+      retainedFloor: lowerTime === submittedAt ? lowerBound : 0n,
+    };
+  }
+
+  let retainedFloor = 0n;
   let to = head;
   for (;;) {
-    const from = to - chunk + 1n > oldest ? to - chunk + 1n : oldest;
-    const [hash] = await reader.submissionHashes(from, to);
+    const floor = retainedFloor <= to && retainedFloor > oldest ? retainedFloor : oldest;
+    const from = to - chunk + 1n > floor ? to - chunk + 1n : floor;
+    const hash = await search(from, to);
     if (hash) return hash.toLowerCase();
+    if (from === 0n) return notFound();
+    if ((await timestamp(from)) < submittedAt) return notFound();
+    // A manual retry can be older than the entire log window. The Receiver records
+    // block.timestamp. Narrow the last possible matching height to one log range.
+    // Continue backwards if that second also spans the preceding range.
+    if (to === head && submittedAt > 0n) {
+      ({ high: to, oldest, retainedFloor } = await historicalRange(from));
+      continue;
+    }
     if (from === oldest) return notFound();
-    if ((await reader.blockTimestamp(from)) < submittedAt) return notFound();
     to = from - 1n;
   }
 }
@@ -228,9 +288,10 @@ export async function readCreReceiverBinding(
   rpcUrl: string,
   address: Hex,
 ): Promise<{ workflowId: string; workflowEpoch: string }> {
-  const client = createPublicClient({ transport: http(rpcUrl) });
-  const blockNumber = await client.getBlockNumber();
-  const read = { address, abi: CRE_RECEIVER_CONFIG_ABI, blockNumber } as const;
+  const client = createPublicClient({ transport: http(rpcUrl, { timeout: 5_000, retryCount: 0 }) });
+  const { hash } = await client.getBlock({ blockTag: "latest" });
+  if (!isHash(hash)) throw new InvalidChainHeader("Missing Receiver binding block hash");
+  const read = { address, abi: CRE_RECEIVER_CONFIG_ABI, blockHash: hash, requireCanonical: true } as const;
   const [configuredWorkflow, epoch, paused] = await Promise.all([
     client.readContract({ ...read, functionName: "expectedWorkflowId" }),
     client.readContract({ ...read, functionName: "workflowEpoch" }),
@@ -243,11 +304,7 @@ export async function readCreReceiverBinding(
 }
 
 export function createViemChainClient(options: ViemChainClientOptions): ChainClient {
-  const account = options.signerPrivateKey ? privateKeyToAccount(options.signerPrivateKey) : undefined;
-  const transport = http(options.rpcUrl);
-
-  // Build the chain object by hand. viem's preset chain list has no local node, and a preset can
-  // silently swap the RPC URL for a public endpoint.
+  const transport = http(options.rpcUrl, { timeout: 5_000, retryCount: 0 });
   const chain = {
     id: options.chainId,
     name: `chain-${options.chainId}`,
@@ -256,126 +313,133 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
   } as const;
 
   const publicClient: PublicClient = createPublicClient({ transport, chain });
-  const lookbackBlocks = options.logLookbackBlocks ?? defaultLogLookbackBlocks(options.chainId);
+  const lookbackBlocks = options.logLookbackBlocks ?? 192_000;
 
   /**
    * Hash of the transaction that stored `batchId` on `contract`, from its `RootSubmitted` log.
    * A failed read throws: a refused range is not proof of absence.
    */
-  async function findSubmission(contract: Hex, batchId: Hex, submittedAt: bigint): Promise<Pick<AnchoredBatch, "txHash" | "schemaVersion">> {
-    const schemas = new Map<string, string>();
+  async function findSubmission(
+    contract: Hex,
+    batchId: Hex,
+    batch: { submittedAt: bigint; root: Hex; manifestHash: Hex; recordCount: number },
+  ): Promise<Pick<AnchoredBatch, "txHash" | "schemaVersion">> {
+    let schemaVersion: string | undefined;
     const txHash = await findSubmissionHash(
       {
         headBlockNumber: () => publicClient.getBlockNumber(),
-        blockTimestamp: async (blockNumber) => (await publicClient.getBlock({ blockNumber })).timestamp,
-        submissionHashes: async (fromBlock, toBlock) =>
-          (
-            await publicClient.getLogs({
-              address: contract,
-              event: RECONCILE_ABI[1],
-              args: { batchId },
-              fromBlock,
-              toBlock,
-            })
-          ).flatMap((log) => {
-            if (!log.transactionHash) return [];
-            const hash = log.transactionHash.toLowerCase();
-            if (log.args.schemaVersion !== undefined) schemas.set(hash, log.args.schemaVersion);
-            return [hash];
-          }),
+        blockTimestamp: async (blockNumber) => {
+          const block = await publicClient.getBlock({ blockNumber });
+          if (block.number !== blockNumber || typeof block.timestamp !== "bigint" || block.timestamp < 0n) {
+            throw new InvalidChainHeader("Invalid historical block height or timestamp");
+          }
+          return block.timestamp;
+        },
+        submissionHashes: async (fromBlock, toBlock, checkBudget) => {
+          const logs = await publicClient.getLogs({
+            address: contract,
+            event: RECONCILE_ABI[1],
+            strict: true,
+            args: { batchId },
+            fromBlock,
+            toBlock,
+          });
+          const first = logs[0];
+          if (!first) return [];
+          for (const log of logs) {
+            // getBatch and getLogs may see different forks. Retry inconsistent reads
+            // before associating any transaction hash with the stored commitment.
+            const event = log.args;
+            if (typeof log.blockNumber !== "bigint" || log.blockNumber < fromBlock || log.blockNumber > toBlock
+              || !isHash(log.blockHash) || !isHash(log.transactionHash) || log.removed || log.address.toLowerCase() !== contract.toLowerCase()
+              || event.batchId.toLowerCase() !== batchId.toLowerCase()
+              || event.root.toLowerCase() !== batch.root.toLowerCase()
+              || event.manifestHash.toLowerCase() !== batch.manifestHash.toLowerCase()
+              || event.recordCount !== batch.recordCount) {
+              throw new Error("inconsistent Receiver batch and RootSubmitted event");
+            }
+            if (log.blockNumber !== first.blockNumber || log.blockHash.toLowerCase() !== first.blockHash.toLowerCase()
+              || log.transactionHash.toLowerCase() !== first.transactionHash.toLowerCase()
+              || event.schemaVersion !== first.args.schemaVersion || event.submitter !== first.args.submitter) {
+              throw new Error("Ambiguous RootSubmitted events");
+            }
+          }
+          checkBudget();
+          const header = await publicClient.getBlock({ blockNumber: first.blockNumber });
+          if (header.number !== first.blockNumber || header.timestamp !== batch.submittedAt
+            || header.hash?.toLowerCase() !== first.blockHash.toLowerCase()) {
+            throw new Error("Inconsistent RootSubmitted block");
+          }
+          schemaVersion = first.args.schemaVersion;
+          return [first.transactionHash];
+        },
       },
-      submittedAt,
+      batch.submittedAt,
       lookbackBlocks,
     );
-    const schemaVersion = txHash === null ? undefined : schemas.get(txHash);
     return schemaVersion === undefined ? { txHash } : { txHash, schemaVersion };
+  }
+
+  async function canonicalBlockHash(height: number) {
+    const blockNumber = BigInt(height);
+    const block = await publicClient.getBlock({ blockNumber });
+    if (block.number !== blockNumber || !isHash(block.hash)) {
+      throw new InvalidChainHeader("Missing canonical block at the receipt height");
+    }
+    return block.hash.toLowerCase();
+  }
+
+  async function checkedHeader(tag: "finalized" | "latest") {
+    const block = await publicClient.getBlock({ blockTag: tag });
+    return validateHeader(block, tag);
   }
 
   return {
     async headBlockNumber() {
-      return Number(await publicClient.getBlockNumber());
+      const height = Number(await publicClient.getBlockNumber());
+      if (!Number.isSafeInteger(height) || height < 0) throw new InvalidChainHeader("Invalid head height");
+      return height;
     },
-
-    async finalizedBlockNumber(tag) {
-      const block = await publicClient.getBlock({ blockTag: tag });
-      // Only a pending block lacks a number. A node answering that for safe or finalized has no
-      // usable answer, and confirming without one would fall back to depth alone.
-      if (block.number === null) throw new Error(`The node returned no ${tag} block number`);
-      return Number(block.number);
-    },
-
-    async l1FeeBound(input: SendRootInput): Promise<bigint> {
-      if (!chargesL1DataFee(options.chainId)) return 0n;
-      // The oracle prices the unsigned transaction and adds the signature's size itself. Same
-      // calldata, gas limit and fees as the send, so the size it prices is the size sent.
-      const base = {
-        chainId: options.chainId,
-        to: options.contractAddress,
-        data: encodeFunctionData({
-          abi: SUBMIT_ROOT_ABI,
-          functionName: "submitRoot",
-          args: [
-            input.batchId as Hex,
-            input.root as Hex,
-            input.manifestHash as Hex,
-            input.schemaVersion,
-            input.recordCount,
-          ],
-        }),
-        nonce: PRICING_NONCE,
-        gas: input.gasLimit,
-      } as const;
-      const unsigned =
-        input.fees.type === "eip1559"
-          ? serializeTransaction({
-              ...base,
-              type: "eip1559",
-              maxFeePerGas: input.fees.maxFeePerGas,
-              maxPriorityFeePerGas: input.fees.maxPriorityFeePerGas,
-            })
-          : serializeTransaction({ ...base, type: "legacy", gasPrice: input.fees.gasPrice });
-      const quote = await publicClient.readContract({
-        address: GAS_PRICE_ORACLE_ADDRESS,
-        abi: GAS_PRICE_ORACLE_ABI,
-        functionName: "getL1Fee",
-        args: [unsigned],
-      });
-      return quote * L1_FEE_RESERVE_MULTIPLIER;
-    },
-
-    async estimateFees(): Promise<FeeQuote> {
-      try {
-        const fees = await publicClient.estimateFeesPerGas();
-        if (fees.maxFeePerGas !== undefined && fees.maxPriorityFeePerGas !== undefined) {
-          return {
-            type: "eip1559",
-            maxFeePerGas: fees.maxFeePerGas,
-            maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
-          };
-        }
-      } catch {
-        // Some nodes lack EIP-1559 support. Fall back to the legacy gas price.
+    canonicalBlockHash,
+    async finalizedBlock(tag, receiptHeight) {
+      const header = await checkedHeader(tag);
+      const { number } = header;
+      // For separate blocks, verify both endpoints of the provider's canonical view.
+      // The configured RPC remains the trust boundary for intervening ancestry.
+      if (number > receiptHeight) {
+        const canonical = await canonicalBlockHash(number).catch(() => {
+          throw new InvalidChainHeader("Cannot verify finalized header", header);
+        });
+        if (canonical !== header.hash) return { ...header, conflict: true };
       }
-      return { type: "legacy", gasPrice: await publicClient.getGasPrice() };
+      return header;
     },
-
     async canMoveCreBatch(batchId, receiver) {
-      const { number: blockNumber } = await publicClient.getBlock({ blockTag: "finalized" });
-      const [paused, batch] = await Promise.all([
-        publicClient.readContract({
-          address: receiver as Hex, abi: CRE_RECEIVER_CONFIG_ABI, functionName: "paused", blockNumber,
-        }),
-        publicClient.readContract({
-          address: receiver as Hex, abi: RECONCILE_ABI, functionName: "getBatch", args: [batchId as Hex], blockNumber,
-        }),
-      ]);
-      if (!paused || batch.submittedAt !== 0n || !/^0x0{64}$/.test(batch.root)) return false;
-      return publicClient.readContract({
-        address: receiver as Hex, abi: CRE_RECEIVER_CONFIG_ABI, functionName: "paused",
-      });
+      const address = receiver as Hex;
+      async function readPausedEpoch(blockHash: Hex) {
+        const read = { address, blockHash, requireCanonical: true, abi: CRE_RECEIVER_CONFIG_ABI } as const;
+        const [paused, epoch, batch] = await Promise.all([
+          publicClient.readContract({ ...read, functionName: "paused" }),
+          publicClient.readContract({ ...read, functionName: "workflowEpoch" }),
+          publicClient.readContract({ ...read, abi: RECONCILE_ABI, functionName: "getBatch", args: [batchId as Hex] }),
+        ]);
+        return paused && emptyCommitment(batch) ? epoch : 0n;
+      }
+      const finalized = await checkedHeader("finalized");
+      const epoch = await readPausedEpoch(finalized.hash);
+      if (!epoch) return false;
+      const latest = await checkedHeader("latest");
+      if (latest.number < finalized.number ||
+          latest.hash === finalized.parentHash ||
+          (latest.number === finalized.number) !== (latest.parentHash === finalized.parentHash) ||
+          (latest.number === finalized.number) !== (latest.hash === finalized.hash) ||
+          (latest.number === finalized.number + 1) !== (latest.parentHash === finalized.hash)) return false;
+      if (await readPausedEpoch(latest.hash) !== epoch) return false;
+      return await canonicalBlockHash(latest.number) === latest.hash &&
+        await canonicalBlockHash(finalized.number) === finalized.hash;
     },
 
-    async anchoredBatch(batchId: string, contractAddress: string): Promise<AnchoredBatch | null> {
+    async anchoredBatch(batchId: string, contractAddress: string, onCommitment?: () => void): Promise<AnchoredBatch | null> {
       // A failed read throws, here and in the log search: without an answer the caller must not
       // send, and must not hand a batch that may be on chain to a person either.
       const batch = await publicClient.readContract({
@@ -384,154 +448,38 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
         functionName: "getBatch",
         args: [batchId as Hex],
       });
-      if (batch.submittedAt === 0n) return null;
+      if (emptyCommitment(batch, onCommitment)) return null;
       return {
         root: batch.root.toLowerCase(),
         manifestHash: batch.manifestHash.toLowerCase(),
         recordCount: batch.recordCount,
-        ...await findSubmission(contractAddress as Hex, batchId as Hex, batch.submittedAt),
+        ...await findSubmission(contractAddress as Hex, batchId as Hex, batch),
       };
     },
-
-    encodeSubmitRoot(input: SubmitRootInput) {
-      const calldata = encodeFunctionData({
-        abi: SUBMIT_ROOT_ABI,
-        functionName: "submitRoot",
-        args: [
-          input.batchId as Hex,
-          input.root as Hex,
-          input.manifestHash as Hex,
-          input.schemaVersion,
-          input.recordCount,
-        ],
-      });
-
-      // Lets signers check that what they see in the Safe UI matches what we built. Comparing
-      // full calldata by eye is not practical.
-      return { calldata, calldataHash: keccak256(calldata) };
-    },
-
-    async prepareSubmitRoot(input: SendRootInput): Promise<PreparedSend> {
-      if (!account) throw new Error("Direct Anchor signing is disabled");
-      const call = {
-        address: options.contractAddress,
-        abi: SUBMIT_ROOT_ABI,
-        functionName: "submitRoot",
-        account,
-        args: [
-          input.batchId as Hex,
-          input.root as Hex,
-          input.manifestHash as Hex,
-          input.schemaVersion,
-          input.recordCount,
-        ],
-      } as const;
-
-      // Simulate first. A call the contract would reject is caught before spending gas — the
-      // revert reason surfaces here as is.
-      await publicClient.simulateContract(call);
-
-      // Every field is fixed here and signed locally, so the hash and nonce are known before the
-      // send and go into the ledger first. Nothing is left for the node to fill in:
-      // - fees: the quote the cap check approved. Re-estimated, a spike between the check and
-      //   the send would go out as is. The type follows the quote: a legacy node takes only
-      //   `gasPrice`.
-      // - gas: the configured limit. Gas limit × fee is the most this send can burn, which the
-      //   daily cap reserves for it until its receipt.
-      // - nonce: the pending count. The submitter serializes sends per chain, so two sends of this
-      //   worker never read the same count.
-      const nonce = await publicClient.getTransactionCount({
-        address: account.address,
-        blockTag: "pending",
-      });
-      const base = {
-        chainId: options.chainId,
-        to: options.contractAddress,
-        data: encodeFunctionData({ abi: SUBMIT_ROOT_ABI, functionName: "submitRoot", args: call.args }),
-        nonce,
-        gas: input.gasLimit,
-      } as const;
-      const raw =
-        input.fees.type === "eip1559"
-          ? await account.signTransaction({
-              ...base,
-              type: "eip1559",
-              maxFeePerGas: input.fees.maxFeePerGas,
-              maxPriorityFeePerGas: input.fees.maxPriorityFeePerGas,
-            })
-          : await account.signTransaction({ ...base, type: "legacy", gasPrice: input.fees.gasPrice });
-
-      return {
-        txHash: keccak256(raw).toLowerCase(),
-        from: account.address.toLowerCase(),
-        nonce,
-        gasLimit: input.gasLimit,
-        maxFeePerGas: feeCeilingOf(input.fees),
-        raw,
-      };
-    },
-
-    async broadcast(prepared: PreparedSend): Promise<string> {
-      const hash = await publicClient.sendRawTransaction({
-        serializedTransaction: prepared.raw as Hex,
-      });
-      return hash.toLowerCase();
-    },
-
-    async confirmedNonce(address: string, blockNumber: number): Promise<number> {
-      return publicClient.getTransactionCount({
-        address: address as Hex,
-        blockNumber: BigInt(blockNumber),
-      });
-    },
-
-    async hasCode(address: string): Promise<boolean> {
-      const code = await publicClient.getCode({ address: address as Hex });
-      return code !== undefined && code !== "0x";
-    },
-
-    async signerHasPendingTransactions(): Promise<boolean> {
-      if (!account) throw new Error("Direct Anchor signing is disabled");
-      const [pending, latest] = await Promise.all([
-        publicClient.getTransactionCount({ address: account.address, blockTag: "pending" }),
-        publicClient.getTransactionCount({ address: account.address, blockTag: "latest" }),
-      ]);
-      return pending > latest;
-    },
-
-    async blockGasLimit(): Promise<bigint> {
-      return (await publicClient.getBlock()).gasLimit;
-    },
-
-    async observe(txHash: string): Promise<Observation> {
+    async observe(txHash: string): ReturnType<ChainClient["observe"]> {
       // Only the node's answer "not found" becomes `pending` or `unknown`. Any other failure
-      // throws: a send whose nonce is taken and whose lookup reads `unknown` is settled as never
-      // mined, so a failed lookup read as `unknown` would drop a mined send's gas from the cap.
+      // propagates so RPC failures cannot be mistaken for missing transactions.
       let receipt;
       try {
         receipt = await publicClient.getTransactionReceipt({ hash: txHash as Hex });
       } catch (error) {
         if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
       }
-      if (receipt) {
-        return {
-          kind: "receipt",
-          status: receipt.status === "success" ? "success" : "reverted",
-          blockNumber: Number(receipt.blockNumber),
-          blockHash: receipt.blockHash.toLowerCase(),
-          // The daily spend cap sums the product of these two. Passed as bigint — narrowing to
-          // number loses precision at wei scale.
-          gasUsed: receipt.gasUsed,
-          effectiveGasPrice: receipt.effectiveGasPrice,
-          l1Fee: l1FeeOf(receipt, options.chainId),
-          rootSubmissions: rootSubmissionsOf(receipt.logs ?? []),
-        };
-      }
+      if (receipt) return observeReceipt(receipt, txHash);
 
       // No receipt — still in the mempool, or unknown to the node. Telling the two apart
       // requires looking up the transaction itself.
       try {
-        await publicClient.getTransaction({ hash: txHash as Hex });
+        const transaction = await publicClient.getTransaction({ hash: txHash as Hex });
+        if (!isHash(transaction.hash) || transaction.hash.toLowerCase() !== txHash.toLowerCase()) {
+          throw new Error("inconsistent transaction identity");
+        }
+        if (transaction.blockHash !== null || transaction.blockNumber !== null || transaction.transactionIndex !== null) {
+          if (!isHash(transaction.blockHash) || !validBlockNumber(transaction.blockNumber)) {
+            return { kind: "disputed" };
+          }
+          return { kind: "mined", blockNumber: Number(transaction.blockNumber), blockHash: transaction.blockHash.toLowerCase() };
+        }
         return { kind: "pending" };
       } catch (error) {
         if (error instanceof TransactionNotFoundError) return { kind: "unknown" };
@@ -543,29 +491,82 @@ export function createViemChainClient(options: ViemChainClientOptions): ChainCli
 
 /** Chain id the endpoint reports (`eth_chainId`). Checked once at startup. */
 export async function rpcChainId(rpcUrl: string): Promise<number> {
-  return createPublicClient({ transport: http(rpcUrl) }).getChainId();
+  return createPublicClient({ transport: http(rpcUrl, { retryCount: 0, timeout: 5_000 }) }).getChainId();
 }
 
-/**
- * Whether `address` holds contract code. Checked once at startup: sends to an address without
- * code succeed and store nothing, and a typo in `ANCHOR_CONTRACT_ADDRESS` would read as anchoring.
- */
 export async function contractHasCode(rpcUrl: string, address: Hex): Promise<boolean> {
   const code = await createPublicClient({ transport: http(rpcUrl) }).getCode({ address });
   return code !== undefined && code !== "0x";
 }
 
-/**
- * Whether the endpoint answers `tag` with a numbered block. Checked once at startup when
- * `ANCHOR_FINALITY_TAG` is not `none`: an endpoint that cannot would hold every receipt short of
- * `confirmed`, which would surface only as rows waiting with `finality_read_failed`. A refused
- * read throws.
- */
-export async function rpcAnswersBlockTag(rpcUrl: string, tag: "safe" | "finalized"): Promise<boolean> {
-  const block = await createPublicClient({ transport: http(rpcUrl) }).getBlock({ blockTag: tag });
-  return block.number !== null;
+function validBlockNumber(value: unknown): value is bigint {
+  return typeof value === "bigint" && value >= 0n && Number.isSafeInteger(Number(value));
 }
 
-export function signerAddress(privateKey: Hex): string {
-  return privateKeyToAccount(privateKey).address.toLowerCase();
+function receiptLogProblem(receipt: TransactionReceipt, txHash: string): "disputed" | "removed" | undefined {
+  for (const log of receipt.logs) {
+    if (!isHash(log?.transactionHash) || log.transactionHash.toLowerCase() !== txHash.toLowerCase()) {
+      return "disputed";
+    }
+    if (log.removed) return "removed";
+    if (!isHash(log.blockHash) || log.blockHash.toLowerCase() !== receipt.blockHash.toLowerCase() ||
+      log.blockNumber !== receipt.blockNumber || !Array.isArray(log.topics)) {
+      return "disputed";
+    }
+  }
+  return undefined;
+}
+
+function gasField(value: bigint, bits: bigint) {
+  return typeof value === "bigint" && value >= 0n && value < 2n ** bits ? value : null;
+}
+
+function observeReceipt(receipt: TransactionReceipt, txHash: string): Awaited<ReturnType<ChainClient["observe"]>> {
+  if (!isHash(receipt.transactionHash) || receipt.transactionHash.toLowerCase() !== txHash.toLowerCase()) {
+    throw new Error("inconsistent transaction receipt");
+  }
+  // A matching transaction with contradictory evidence cannot support a
+  // prior inclusion. Do not let a bad log turn that into an RPC outage.
+  if (!isHash(receipt.blockHash) || !validBlockNumber(receipt.blockNumber) ||
+    (receipt.status !== "success" && receipt.status !== "reverted") ||
+    !Array.isArray(receipt.logs)) return { kind: "disputed" };
+  const problem = receiptLogProblem(receipt, txHash);
+  if (problem) return { kind: problem };
+  return {
+    kind: "receipt",
+    status: receipt.status === "success" ? "success" : "reverted",
+    blockNumber: Number(receipt.blockNumber),
+    blockHash: receipt.blockHash.toLowerCase(),
+    // Preserve delivery evidence if an RPC omits or overflows accounting fields.
+    gasUsed: gasField(receipt.gasUsed, 63n),
+    effectiveGasPrice: gasField(receipt.effectiveGasPrice, 256n),
+    l1Fee: 0n,
+    rootSubmissions: rootSubmissionsOf(receipt.logs ?? []),
+  };
+}
+
+function validateHeader(block: { number: bigint | null; hash: Hex | null; parentHash: Hex }, tag: string) {
+  if (block.number === null) throw new InvalidChainHeader(`The node returned no ${tag} block number`);
+  const number = Number(block.number);
+  if (!Number.isSafeInteger(number) || number < 0) throw new InvalidChainHeader("Invalid block height");
+  if (!isHash(block.hash) || !isHash(block.parentHash, number === 0) || block.hash.toLowerCase() === block.parentHash.toLowerCase()) {
+    throw new InvalidChainHeader("Invalid finalized header", {
+      number,
+      hash: isHash(block.hash) ? block.hash.toLowerCase() : null,
+      parentHash: isHash(block.parentHash, number === 0) ? block.parentHash.toLowerCase() : null,
+    });
+  }
+  return { number, hash: block.hash.toLowerCase() as Hex, parentHash: block.parentHash.toLowerCase() };
+}
+
+/** Reject an unsupported finality provider before reserving any attempts. */
+export async function rpcAnswersBlockTag(rpcUrl: string, tag: "safe" | "finalized"): Promise<boolean> {
+  const block = await createPublicClient({ transport: http(rpcUrl, { timeout: 5_000, retryCount: 0 }) }).getBlock({ blockTag: tag });
+  try {
+    validateHeader(block, tag);
+    return true;
+  } catch (error) {
+    if (error instanceof InvalidChainHeader) return false;
+    throw error;
+  }
 }
