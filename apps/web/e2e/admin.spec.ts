@@ -10,6 +10,29 @@ import { connectAs } from "./connect-as";
  */
 
 test.describe("Administration", () => {
+  test("invites a Registry administrator without carrying over an organization", async ({ page }) => {
+    await connectAs(page, "Operator A");
+    await page.goto("/w/admin");
+    await page.getByText("Invite a person", { exact: true }).click();
+    const panel = page.getByTestId("admin-invitations");
+    const email = `registry-admin-${Date.now()}@example.test`;
+    await panel.getByLabel("Email address").fill(email);
+    const organization = panel.getByRole("combobox", { name: "Organisation", exact: true });
+    await organization.selectOption({ index: 1 });
+    await panel.getByLabel("Invitation role").selectOption("administrator");
+    await expect(organization).toHaveCount(0);
+    const send = panel.getByRole("button", { name: "Send invitation" });
+    await expect(send).toBeDisabled();
+    await panel.getByLabel("How did you verify").fill("Confirmed operator identity");
+    const request = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/admin/invitations"));
+    await send.click();
+    expect((await request).postDataJSON()).not.toHaveProperty("organizationId");
+    await expect(panel.getByTestId("invitation-list")).toContainText(email);
+    await page.reload();
+    await page.getByText("Invite a person", { exact: true }).click();
+    await expect(panel.getByTestId("invitation-list")).toContainText(email);
+  });
+
   test("adds a person without the CLI and sees them in the list", async ({ page }) => {
     const name = `Added in browser ${Date.now()}`;
     await connectAs(page, "Operator A");
@@ -36,7 +59,14 @@ test.describe("Administration", () => {
 
     const row = page.getByTestId("admin-subjects").locator("tr", { hasText: name });
     await row.getByRole("button", { name: "Propose role" }).click();
-    await page.getByRole("combobox", { name: "Role", exact: true }).selectOption("reviewer");
+    const role = page.getByRole("combobox", { name: "Role", exact: true });
+    const organization = page.getByLabel("Organization", { exact: true });
+    await role.selectOption("project_member");
+    await organization.selectOption({ index: 1 });
+    await role.selectOption("administrator");
+    await expect(organization).toHaveCount(0);
+    await role.selectOption("reviewer");
+    await expect(organization).toHaveValue("");
     await page.getByRole("textbox", { name: "Why" }).fill("Handles evidence registration");
     await page.getByRole("button", { name: "Propose", exact: true }).click();
 

@@ -20,7 +20,6 @@ import type { BootstrapInput } from "./bootstrap.js";
 
 const REQUIRED = [
   "DATABASE_URL",
-  "BOOTSTRAP_ORG_NAME",
   "BOOTSTRAP_SUBJECT_NAME",
   "BOOTSTRAP_EMAIL",
 ] as const;
@@ -42,11 +41,11 @@ if (missing.length > 0) {
       "",
       "Required:",
       "  DATABASE_URL              same table-owner connection used for migrations",
-      "  BOOTSTRAP_ORG_NAME        organization legal name",
       "  BOOTSTRAP_SUBJECT_NAME    person display name",
       "  BOOTSTRAP_EMAIL           sign-in email address (emailed codes)",
       "",
       "Optional:",
+      "  BOOTSTRAP_ORG_NAME        organization legal name (required for non-administrators)",
       "  BOOTSTRAP_SUBJECT_ID      exact existing legacy subject UUID (migration-only email initialization)",
       "                            never grants a role or upgrades stored assurance",
       "  BOOTSTRAP_JURISDICTION    3 uppercase ISO3 letters (default MNG)",
@@ -69,7 +68,7 @@ const databaseUrl = resolveSecret(
 );
 
 const input: BootstrapInput = {
-  organizationName: process.env["BOOTSTRAP_ORG_NAME"] as string,
+  organizationName: process.env["BOOTSTRAP_ORG_NAME"]?.trim() || undefined,
   jurisdiction: process.env["BOOTSTRAP_JURISDICTION"] ?? "MNG",
   subjectName: process.env["BOOTSTRAP_SUBJECT_NAME"] as string,
   email: process.env["BOOTSTRAP_EMAIL"] as string,

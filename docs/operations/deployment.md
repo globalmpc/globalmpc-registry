@@ -413,8 +413,23 @@ the same minimum time, whether or not the address has an account.
 (`EMAIL_TRANSPORT=smtp`); read the codes at http://localhost:8025. Tests use `log`, which writes
 the rendered message to `core.email_test_sink` instead of sending anything.
 
-**First operator by email.** `pnpm --filter @mpc/api bootstrap` requires `BOOTSTRAP_EMAIL` and,
-since WP7, refuses `BOOTSTRAP_WALLET`: the person signs in by code and binds their signing wallet
+**First operator by email.** The default Registry administrator needs only
+`BOOTSTRAP_EMAIL` and `BOOTSTRAP_SUBJECT_NAME` in addition to the migration connection.
+Omit `BOOTSTRAP_ORG_NAME` and `BOOTSTRAP_JURISDICTION` to create the administrator without
+an organization. Rerunning this way preserves existing affiliations and requires a Registry-wide
+administrator for an existing grant. An organization-scoped administrator does not qualify.
+
+Other bootstrap roles require a named organization. A deployment that explicitly sets
+`BOOTSTRAP_ORG_NAME` still creates or reuses that organization, including for the development
+demo. Adding the name later preserves the administrator’s existing affiliation and role.
+Projects still need a real owner organization. An empty Registry can invite another
+administrator before the first organization exists.
+
+Apply migration 0187 before deploying the API. Once invitations with a null organization
+exist, keep a compatible API running during rollback. Older versions require an organization
+when reading invitations, including accepted and revoked rows. Keep the migration in place.
+
+`pnpm --filter @mpc/api bootstrap` refuses `BOOTSTRAP_WALLET`. The person signs in by code and binds their signing wallet
 from Settings. An address already
 on another person, or a different address already on the selected person, stops the run
 (changing an address is the two-person email change). The run prints whether it bound an
@@ -450,7 +465,6 @@ operator action, and this code change does not set it in a deployed environment:
 # Personal data: a secret. With no value on the command line Pulumi prompts for it, so the address
 # stays out of shell history.
 pulumi config set --secret --path -s globalmpc-registry-private 'secrets.develop.BOOTSTRAP_EMAIL'
-pulumi config set --path -s globalmpc-registry-private 'vars.develop.BOOTSTRAP_ORG_NAME' '<organization legal name>'
 pulumi config set --path -s globalmpc-registry-private 'vars.develop.BOOTSTRAP_SUBJECT_NAME' 'First operator'
 # Optional, with the CLI's defaults: BOOTSTRAP_JURISDICTION (MNG), BOOTSTRAP_ROLE (administrator),
 # BOOTSTRAP_ASSURANCE (high_assurance).
@@ -464,13 +478,13 @@ pulumi config set --path -s globalmpc-registry-private 'vars.develop.BOOTSTRAP_S
   to anyone who can describe it; a label such as "First operator" is enough, the person can be
   renamed later. No service task sees any of them. Like every secret here, the address is also
   in the synthesized template ([below](#service-tokens)). Synth refuses `BOOTSTRAP_EMAIL` without
-  the organization and subject name. `BOOTSTRAP_TENANT_SLUG` and `BOOTSTRAP_TENANT_NAME` no
+  a subject name. Non-administrator roles also require an organization name. `BOOTSTRAP_TENANT_SLUG` and `BOOTSTRAP_TENANT_NAME` no
   longer exist; remove them from the stack configuration. `BOOTSTRAP_EMAIL` is optional, so it
   is not in `cdk_diff.secrets`.
 - **Logs.** The task never prints the address: it moves it into an unexported shell variable
   before migrating, hands it to the bootstrap step in its environment only, and the step prints
   ids and `emailBound`, never the address.
-- **Every deploy re-runs it.** Ordinary email bootstrap reuses the organization, person
+- **Every deploy re-runs it.** Ordinary email bootstrap reuses the configured organization (if any), person
   and role binding. While the person holds no passkey or TOTP, it may reopen the 24-hour
   first-enrolment window (audited as `deploy_bound`); once they hold one, it opens nothing.
   Explicit legacy cutover (`BOOTSTRAP_SUBJECT_ID`) instead requires the existing identity and

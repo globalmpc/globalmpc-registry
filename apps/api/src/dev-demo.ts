@@ -112,12 +112,15 @@ export async function seedDevDemo(sql: postgres.Sql, store: ObjectStore, options
           JOIN core.role_bindings r ON r.organization_id=o.id
           WHERE r.role='administrator' AND r.revoked_at IS NULL`);
     if (owners.length !== 1) throw new DemoSeedError("Demo owner is missing or ambiguous; configure DEMO_OWNER_ORGANIZATION_NAME");
-    // The seed's transactions act as an administrator of the owner, the person who could have
-    // entered these projects; database functions that ask for an actor get a real one.
+    // Prefer the owner's administrator. A Registry administrator without an affiliation
+    // can act for an explicitly selected owner, but cannot identify one by inference.
     const [administrator] = await sql<{ subject_id: string }[]>`SELECT b.subject_id FROM core.role_bindings b
       JOIN core.subjects s ON s.id=b.subject_id
-      WHERE b.organization_id=${owners[0]!.id} AND b.role='administrator' AND b.revoked_at IS NULL AND s.suspended_at IS NULL
-      ORDER BY b.granted_at, b.id LIMIT 1`;
+      WHERE b.role='administrator' AND b.revoked_at IS NULL AND s.suspended_at IS NULL
+        AND (b.organization_id=${owners[0]!.id} OR
+          (${Boolean(options.ownerOrganizationName)} AND b.organization_id IS NULL
+           AND b.scope_kind='registry' AND b.project_id IS NULL AND b.jurisdiction IS NULL))
+      ORDER BY b.organization_id IS NULL, b.granted_at, b.id LIMIT 1`;
     if (!administrator) throw new DemoSeedError("Demo owner has no live administrator; bootstrap one first");
     const actor: ActorContext = { subjectId: administrator.subject_id };
     const ns = await demoNamespace(sql);

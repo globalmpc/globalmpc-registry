@@ -11,7 +11,7 @@ import { assertDemoEnvironment, DEMO_LIMITATION, seedDevDemo } from "../src/dev-
 import { buildServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
 import { recoverAttestationSigner, uuidToBytes32 } from "../src/services/attestation-signing.js";
-import { setupFixture, signIn, testEnv, type TestFixture } from "./helpers/db.js";
+import { setupBareRegistry, setupFixture, signIn, testEnv, type TestFixture } from "./helpers/db.js";
 
 describe("dev demo environment boundary", () => {
   it("accepts only an explicit development testnet deployment", () => {
@@ -194,6 +194,26 @@ describeDb("additive development fixtures", () => {
       VALUES(${crypto.randomUUID()},${fx.projectA},'stage.exploration',${policy!.id},${hash},now(),'gap','[]',${hash})`)).rejects.toThrow("Policy belongs to another project");
     await expect(fx.sql`UPDATE core.compliance_policy_sets SET project_id=NULL WHERE id=${policy!.id}`).rejects.toThrow("Policy project scope is immutable");
     expect(await withActor(fx.appSql, { subjectId: fx.operatorSubjectB },tx=>tx`SELECT id FROM core.effective_stage_policy_sets(${projects[0]!.id},now())`)).toEqual([]);
+  });
+
+  it("uses an unaffiliated Registry administrator only with an explicit demo owner", async () => {
+    const org = crypto.randomUUID(), admin = crypto.randomUUID();
+    const explicit = { ...options, ownerOrganizationName: "Explicit demo owner", scanTimeoutMs: 0 };
+    const database = await setupBareRegistry();
+    const owner = postgres(process.env["DATABASE_URL"]!, { connection: { role: ownerRole }, onnotice: () => {} });
+    try {
+      await database.sql`INSERT INTO core.organizations(id,legal_name,jurisdiction) VALUES(${org},'Explicit demo owner','MNG')`;
+      const objects = createMemoryObjectStore();
+      await expect(seedDevDemo(owner, objects, explicit)).rejects.toThrow("no live administrator");
+      await database.sql`INSERT INTO core.subjects(id,kind,display_name) VALUES(${admin},'person','Registry administrator')`;
+      await database.sql`INSERT INTO core.role_bindings(id,subject_id,role) VALUES(${crypto.randomUUID()},${admin},'administrator')`;
+      await expect(seedDevDemo(owner, objects, explicit)).rejects.toThrow("scan timeout");
+      expect(await database.sql`SELECT DISTINCT owner_organization_id FROM core.projects WHERE project_key LIKE 'DEMO-V1-%'`)
+        .toEqual([{ owner_organization_id: org }]);
+    } finally {
+      await owner.end();
+      await database.close();
+    }
   });
 
   it("backfills completed legacy demos additively without upgrading old unpinned evidence", async () => {

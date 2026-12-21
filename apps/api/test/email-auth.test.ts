@@ -416,6 +416,43 @@ describeDb("email codes, invitations and email change", { timeout: 30_000 }, () 
       return new URLSearchParams(link.hash.slice(1)).get("token")!;
     }
 
+    it("keeps the shared writer private and rejects unaffiliated roleless invitations", async () => {
+      const email = freshEmail("no-role");
+      await withActor(fx.appSql, { subjectId: fx.operatorSubjectA }, async tx => {
+        const [runtime] = await tx`SELECT rolsuper, rolbypassrls, has_function_privilege(current_user,
+          'core.insert_invitation(uuid,uuid,text,uuid,text,text,text,uuid,text)', 'EXECUTE') AS direct
+          FROM pg_roles WHERE rolname=current_user`;
+        expect(runtime).toMatchObject({ rolsuper: false, rolbypassrls: false, direct: false });
+        expect(await tx`SELECT status FROM core.create_invitation(
+          ${randomUUID()}, NULL, ${email}, ${fx.operatorSubjectA}, 'unused', 'unused')`)
+          .toEqual([{ status: "organization_unknown" }]);
+      });
+      expect(await fx.sql`SELECT id FROM core.email_outbox WHERE recipient=${email}`).toHaveLength(0);
+    });
+
+    it("allows only a Registry administrator invitation to omit the organization", async () => {
+      const { token: adminToken } = await admin();
+      const email = freshEmail("registry-admin");
+      const send = (access?: object) => adminPost("/api/v1/admin/invitations", adminToken, { email, access });
+      const identityBasis = "Identity verified by operator";
+      for (const access of [undefined, { role: "reviewer", identityBasis }, { role: "project_member", identityBasis },
+        { role: "administrator", identityBasis, projectId: randomUUID() }]) {
+        expect((await send(access)).statusCode).toBe(400);
+      }
+      const created = await send({ role: "administrator", identityBasis });
+      expect(created.statusCode).toBe(200);
+      expect(created.json()).toMatchObject({ organizationId: null, role: "administrator" });
+      const token = await invitationToken(email);
+      expect((await post("/api/v1/auth/invitations/accept/start", { token })).statusCode).toBe(200);
+      const code = await mailedCode(email, "invitation_code");
+      const accepted = await post("/api/v1/auth/invitations/accept/verify", { token, code, displayName: "Administrator" });
+      expect(accepted.statusCode).toBe(200);
+      expect(await fx.sql`
+        SELECT s.organization_id, b.organization_id AS binding_org, b.scope_kind, b.role
+        FROM core.subjects s JOIN core.role_bindings b ON b.subject_id = s.id WHERE s.email = ${email}
+      `).toEqual([{ organization_id: null, binding_org: null, scope_kind: "registry", role: "administrator" }]);
+    });
+
     it("creates an account with no role and an aal1 session, once", async () => {
       const { token: adminToken, subjectId: inviter } = await admin();
       const email = freshEmail("invitee");

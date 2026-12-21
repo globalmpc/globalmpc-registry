@@ -303,19 +303,24 @@ export default function AdminPage() {
         >
           <div className="field">
             <label htmlFor="grant-role">Role</label>
-            <select id="grant-role" value={grantRole} onChange={event => setGrantRole(event.target.value)}>
+            <select id="grant-role" value={grantRole} onChange={event => {
+              setGrantRole(event.target.value);
+              if (event.target.value === "administrator") setGrantOrganization("");
+            }}>
               <option value="">Choose a role</option>
               {HUMAN_ROLES.map(role => <option key={role} value={role}>{HUMAN_ROLE_LABELS[role]}</option>)}
             </select>
           </div>
-          <div className="field">
+          {grantRole === "administrator" ? (
+            <p className="sub">Administrators manage the entire Registry. No organization is required.</p>
+          ) : <div className="field">
             <label htmlFor="grant-organization">Organization</label>
-            <select id="grant-organization" disabled={grantRole === "administrator"} value={grantOrganization} onChange={event => setGrantOrganization(event.target.value)}>
+            <select id="grant-organization" value={grantOrganization} onChange={event => setGrantOrganization(event.target.value)}>
               <option value="">No organization</option>
               {organizations.map(org => <option key={org.id} value={org.id}>{org.legalName}</option>)}
             </select>
-            <p className="sub">Project members access only the selected organization's projects. Reviewers without an organization can review across the Registry. Administrators manage Registry access.</p>
-          </div>
+            <p className="sub">Project members access only the selected organization's projects. Reviewers without an organization can review across the Registry.</p>
+          </div>}
           <div className="field">
             <label htmlFor="grant-reason">Why</label>
             <input
