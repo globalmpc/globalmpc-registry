@@ -186,9 +186,12 @@ it("delegates the deployment-owner check (ownership and BYPASSRLS) to bootstrap 
 });
 it("bootstraps with a role that has BYPASSRLS but is not a superuser", async () => {
   bootstrapEnv();
+  vi.stubEnv("BOOTSTRAP_ORG_NAME", undefined);
   s.privileges = { rolsuper: false, rolbypassrls: true };
   await import("../src/bootstrap-cli.js");
-  expect(s.bootstrap).toHaveBeenCalledOnce();
+  expect(s.bootstrap).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    organizationName: undefined, role: "administrator",
+  }));
 });
 it("reports bootstrap failure and closes its connection", async () => {
   bootstrapEnv();

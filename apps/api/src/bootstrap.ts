@@ -8,7 +8,7 @@ import { ROLE_DEPLOY_BOUND } from "./audit.js";
 /**
  * Operational bootstrap — inserts the first person into a deployed system.
  *
- * Migrations create only the schema. Without an organization, person and role on top,
+ * Migrations create only the schema. Without a person and role on top,
  * nobody can sign in, and nobody could invite the first person: invitations are an admin action.
  *
  * `apps/web/e2e/seed.ts` cannot substitute. It drops and recreates the schema, and the private
@@ -71,10 +71,10 @@ export class BootstrapError extends Error {
 }
 
 export interface BootstrapInput {
-  /** Organization legal name. Reused if an organization of that name exists. */
-  readonly organizationName: string;
+  /** Optional affiliation for a Registry administrator. Other roles require a named organization. */
+  readonly organizationName?: string | undefined;
   /** ISO3 jurisdiction code. */
-  readonly jurisdiction: string;
+  readonly jurisdiction?: string;
   readonly subjectName: string;
   /** Explicit legacy operator identity; initializes only its first email, never grants a role. */
   readonly subjectId?: string;
@@ -85,7 +85,7 @@ export interface BootstrapInput {
 }
 
 export interface BootstrapResult {
-  readonly organizationId: string;
+  readonly organizationId: string | null;
   readonly subjectId: string;
   /** Whether this call created the subject. False if it already existed. */
   readonly created: boolean;
@@ -124,13 +124,13 @@ const ASSURANCE_LEVELS: readonly AssuranceLevel[] = [
  * request gets 403, and the screen shows no reason. So it is blocked here.
  */
 function validate(input: BootstrapInput): { email: string } {
-  if (input.organizationName.trim() === "") {
+  if (input.organizationName === undefined ? input.role !== "administrator" : !input.organizationName.trim()) {
     throw new BootstrapError("organizationName is required");
   }
   if (input.subjectName.trim() === "") {
     throw new BootstrapError("subjectName is required");
   }
-  if (!/^[A-Z]{3}$/.test(input.jurisdiction)) {
+  if ((input.organizationName || input.jurisdiction !== undefined) && !/^[A-Z]{3}$/.test(input.jurisdiction ?? "")) {
     throw new BootstrapError(`jurisdiction must be 3 uppercase ISO3 letters — ${input.jurisdiction}`);
   }
 
@@ -259,15 +259,18 @@ async function initializeLegacyOperator(
   if (!satisfiesAssurance(subject.assurance_level, ROLE_MINIMUM_ASSURANCE[input.role]!)) {
     throw new BootstrapError("The existing person's stored assurance is insufficient; bootstrap never upgrades it");
   }
-  const [binding] = await tx<{ organization_id: string }[]>`
+  const [binding] = await tx<{ organization_id: string | null }[]>`
     SELECT b.organization_id FROM core.role_bindings b
-    JOIN core.organizations o ON o.id = b.organization_id
+    LEFT JOIN core.organizations o ON o.id = b.organization_id
     WHERE b.subject_id = ${subject.id}
-      AND b.role = ${input.role} AND b.revoked_at IS NULL AND o.legal_name = ${input.organizationName}
+      AND b.role = ${input.role} AND b.revoked_at IS NULL
+      AND ${input.organizationName === undefined
+        ? tx`b.scope_kind = 'registry' AND b.project_id IS NULL AND b.jurisdiction IS NULL`
+        : tx`o.legal_name = ${input.organizationName}`}
     LIMIT 1
   `;
   if (!binding) {
-    throw new BootstrapError("The existing person must already hold the configured active role in the configured organization; bootstrap never grants it in subjectId mode");
+    throw new BootstrapError("The existing person must already hold the configured active role in the requested scope; bootstrap never grants it in subjectId mode");
   }
   if (subject.email !== null && subject.email !== email) {
     throw new BootstrapError("This person already has a different email; use the two-person email change");
@@ -360,7 +363,8 @@ async function refuseNewHolder(
 async function upsertOrganization(
   tx: postgres.TransactionSql,
   input: BootstrapInput,
-): Promise<string> {
+): Promise<string | null> {
+  if (input.organizationName === undefined) return null;
   const existing = await tx<{ id: string }[]>`
     SELECT id FROM core.organizations
     WHERE legal_name = ${input.organizationName}
@@ -370,19 +374,21 @@ async function upsertOrganization(
   const id = randomUUID();
   await tx`
     INSERT INTO core.organizations (id, legal_name, jurisdiction)
-    VALUES (${id}, ${input.organizationName}, ${input.jurisdiction})
+    VALUES (${id}, ${input.organizationName}, ${input.jurisdiction!})
   `;
   return id;
 }
 
 async function grantRole(
   tx: postgres.TransactionSql,
-  args: { subjectId: string; organizationId: string; role: string; email: string },
+  args: { subjectId: string; organizationId: string | null; role: string; email: string },
 ): Promise<boolean> {
   const existing = await tx<{ id: string }[]>`
     SELECT id FROM core.role_bindings
     WHERE subject_id = ${args.subjectId}
-      AND organization_id = ${args.organizationId}
+      AND ${args.role === "administrator"
+        ? tx`scope_kind = 'registry' AND project_id IS NULL AND jurisdiction IS NULL`
+        : tx`organization_id = ${args.organizationId}`}
       AND role = ${args.role}
       AND revoked_at IS NULL
   `;

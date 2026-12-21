@@ -20,6 +20,7 @@ const CROSS_TENANT = [
   "core.find_person_by_email(text)",
   "core.start_email_challenge(core.email_challenge_purpose,text,text,uuid,bytea,text,text,text)",
   "core.verify_sign_in_code(text,bytea,text,text,uuid,text,integer)",
+  "core.create_role_invitation(uuid,uuid,text,uuid,text,text,text,uuid,text)",
   "core.create_invitation(uuid,uuid,text,uuid,text,text)",
   "core.accept_invitation(text,bytea,text,uuid,text,uuid,text,integer)",
   "core.request_email_change(uuid,uuid,text,text,uuid)",
@@ -69,7 +70,6 @@ const SAME_TENANT = [
   "core.cancel_suspended_wallet_recoveries()",
   // 0152: authorizes the live session and scopes its writes here; the existing create_invitation
   // definer owns the cross-tenant email uniqueness check under its own row_security setting.
-  "core.create_role_invitation(uuid,uuid,text,uuid,text,text,text,uuid,text)",
   // 0141: only chronology writes for the RLS-authorized schema row; retains caller tenant context.
   "core.record_schema_activation()",
   "core.create_subject_session(uuid,text,uuid,core.session_first_factor,core.session_second_factor,integer)",

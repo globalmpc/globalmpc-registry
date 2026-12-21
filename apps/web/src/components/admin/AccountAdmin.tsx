@@ -340,7 +340,8 @@ function InvitationForm({ organizations, projects, setProjects, busy, mayInvite,
   const [identityBasis, setIdentityBasis] = useState("");
   const [projectListIncomplete, setProjectListIncomplete] = useState(false);
   const [projectScope, setProjectScope] = useState(false);
-  const needsIdentityBasis = inviteRole === "reviewer" || inviteRole === "administrator";
+  const isAdmin = inviteRole === "administrator";
+  const needsIdentityBasis = inviteRole === "reviewer" || isAdmin;
   const eligibleProjects = inviteRole === "reviewer" ? projects : projects.filter(project => project.ownerOrganizationId === inviteOrg);
   const scopedProject = projectScope && inviteRole !== "" && inviteRole !== "administrator";
 
@@ -365,7 +366,8 @@ function InvitationForm({ organizations, projects, setProjects, busy, mayInvite,
         event.preventDefault();
         void act(async () => {
           await createInvitation(newIdempotencyKey(), {
-            email: inviteEmail.trim(), organizationId: inviteOrg.trim(),
+            email: inviteEmail.trim(),
+            ...(!isAdmin ? { organizationId: inviteOrg.trim() } : {}),
             ...(inviteRole ? { access: { role: inviteRole, identityBasis: needsIdentityBasis ? identityBasis.trim() : "Organisation membership attested by inviting administrator; mailbox verified at acceptance",
               ...(scopedProject ? { projectId: inviteProject } : {}) } } : {}),
           });
@@ -381,7 +383,7 @@ function InvitationForm({ organizations, projects, setProjects, busy, mayInvite,
         <label htmlFor="invite-email">{AUTH_COPY.signIn.emailLabel}</label>
         <input id="invite-email" type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} />
       </div>
-      <div className="field">
+      {!isAdmin && <div className="field">
         <label htmlFor="invite-org">{C.organization}</label>
         {organizations.length > 0 ? (
           <select id="invite-org" value={inviteOrg} onChange={(event) => { setInviteOrg(event.target.value); setInviteProject(""); }}>
@@ -395,9 +397,16 @@ function InvitationForm({ organizations, projects, setProjects, busy, mayInvite,
         ) : (
           <input id="invite-org" value={inviteOrg} onChange={(event) => { setInviteOrg(event.target.value); setInviteProject(""); }} />
         )}
-      </div>
+      </div>}
       <label className="field">Invitation role
-        <select aria-label="Invitation role" value={inviteRole} onChange={event => { setInviteRole(event.target.value as InvitationRole | ""); setInviteProject(""); }}>
+        <select aria-label="Invitation role" value={inviteRole} onChange={event => {
+          setInviteRole(event.target.value as InvitationRole | "");
+          if (event.target.value === "administrator") {
+            setInviteOrg("");
+            setProjectScope(false);
+          }
+          setInviteProject("");
+        }}>
           {HUMAN_ROLES.map(role => <option key={role} value={role}>{HUMAN_ROLE_LABELS[role]}</option>)}
           <option value="">Account only</option>
         </select>
@@ -413,16 +422,16 @@ function InvitationForm({ organizations, projects, setProjects, busy, mayInvite,
       {needsIdentityBasis && <label className="field">How did you verify this person’s identity?
         <input required maxLength={1000} value={identityBasis} onChange={event => setIdentityBasis(event.target.value)} />
       </label>}
-      {inviteRole === "administrator" && <span>Access to administer the entire workspace</span>}
-      <button className="primary" type="submit" disabled={busy || !mayInvite || !invitationFieldsComplete(inviteEmail, inviteOrg, needsIdentityBasis, identityBasis, scopedProject, inviteProject)}>
+      {inviteRole === "administrator" && <span>Administrators manage the entire Registry. No organization is required.</span>}
+      <button className="primary" type="submit" disabled={busy || !mayInvite || !invitationFieldsComplete(inviteEmail, isAdmin ? null : inviteOrg, needsIdentityBasis, identityBasis, scopedProject, inviteProject)}>
         {C.invite}
       </button>
     </form>
   );
 }
 
-function invitationFieldsComplete(email: string, organization: string, needsBasis: boolean, basis: string, scoped: boolean, project: string) {
-  return Boolean(email.trim() && organization.trim() && (!needsBasis || basis.trim()) && (!scoped || project.trim()));
+function invitationFieldsComplete(email: string, organization: string | null, needsBasis: boolean, basis: string, scoped: boolean, project: string) {
+  return Boolean(email.trim() && (organization === null || organization.trim()) && (!needsBasis || basis.trim()) && (!scoped || project.trim()));
 }
 
 function InvitationProjectField({ eligibleProjects, projectListIncomplete, inviteProject, onChange }: {

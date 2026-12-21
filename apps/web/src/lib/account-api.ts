@@ -262,7 +262,7 @@ export interface Invitation {
   projectId?: string | null;
   id: string;
   email: string;
-  organizationId: string;
+  organizationId: string | null;
   state: "pending" | "accepted" | "revoked" | "expired";
   invitedBySubjectId: string;
   createdAt: string;
@@ -284,7 +284,7 @@ export async function listInvitations(): Promise<{ items: Invitation[] }> {
 
 export async function createInvitation(
   key: string,
-  input: { email: string; organizationId: string; access?: { role: InvitationRole; projectId?: string; identityBasis: string } },
+  input: { email: string; organizationId?: string; access?: { role: InvitationRole; projectId?: string; identityBasis: string } },
 ): Promise<Invitation> {
   return parse<Invitation>(await post("/api/v1/admin/invitations", input, { "idempotency-key": key }));
 }

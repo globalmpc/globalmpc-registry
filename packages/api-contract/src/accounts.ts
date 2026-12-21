@@ -105,15 +105,16 @@ export const createInvitationRequest = z.object({
     projectId: z.string().guid().optional(),
     identityBasis: z.string().trim().min(1).max(1000),
   }).strict().refine(a => a.role !== "administrator" || !a.projectId, "Administrator access is workspace-wide").optional(),
-  organizationId: z.string().guid(),
-});
+  organizationId: z.string().guid().optional().describe("Required unless inviting a Registry administrator"),
+}).refine(input => input.access?.role === "administrator" || !!input.organizationId,
+  { path: ["organizationId"], message: "An organization is required unless inviting a Registry administrator" });
 
 export const invitationState = z.enum(["pending", "accepted", "revoked", "expired"]);
 
 export const invitation = z.object({
   id: z.string(),
   email: z.string(),
-  organizationId: z.string(),
+  organizationId: z.string().nullable(),
   role: z.enum(HUMAN_ROLES).nullable(),
   projectId: z.string().nullable(),
   /** `expired` once past `expiresAt`, even before anything recorded it. */

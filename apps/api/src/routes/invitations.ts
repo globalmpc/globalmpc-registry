@@ -48,7 +48,7 @@ import {
 interface InvitationRow {
   id: string;
   email: string;
-  organization_id: string;
+  organization_id: string | null;
   invited_role: string | null;
   invited_project_id: string | null;
   state: "pending" | "accepted" | "revoked" | "expired";
@@ -142,7 +142,7 @@ export async function registerInvitationRoutes(
     try {
       return await withActor(sql, actor, (tx) =>
         withIdempotency(tx, idempotencyKey, hashRequest(request), async () => {
-          const { organizationId, access } = parsed.data;
+          const { organizationId = null, access } = parsed.data;
           const create = access ? tx`core.create_role_invitation(
             ${id}, ${organizationId}, ${email}, ${session.sessionId}, ${hashToken(token)}, ${link},
             ${access.role}, ${access.projectId ?? null}, ${access.identityBasis})` :

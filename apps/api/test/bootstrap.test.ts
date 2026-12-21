@@ -14,7 +14,7 @@ const describeDb = process.env["DATABASE_URL"] ? describe : describe.skip;
 /**
  * Production bootstrap.
  *
- * Migrations only create the schema. Without an organization, person and role on top,
+ * Migrations only create the schema. Without a person and role on top,
  * nobody can do anything in a deployed system, and nobody can invite the first person.
  * `apps/web/e2e/seed.ts` drops the schema and plants keys from the repo, so it cannot be used in
  * deployment.
@@ -110,8 +110,14 @@ describeDb("production bootstrap", () => {
   }
 
   it("a created person holds the granted role after signing in by emailed code", async () => {
-    const args = input();
+    const args = input({ organizationName: undefined, jurisdiction: undefined });
     const result = await bootstrapOperator(fx.sql, args);
+    expect(result.organizationId).toBeNull();
+    expect(await fx.sql`SELECT id FROM core.organizations`).toHaveLength(0);
+    expect(await fx.sql`SELECT organization_id FROM core.subjects WHERE id = ${result.subjectId}`).toEqual([{ organization_id: null }]);
+    expect(await bootstrapOperator(fx.sql, args)).toMatchObject({
+      subjectId: result.subjectId, created: false, roleGranted: false,
+    });
     expect(result).toMatchObject({ created: true, emailBound: true, roleGranted: true });
 
     const first = await app.inject({
@@ -132,6 +138,32 @@ describeDb("production bootstrap", () => {
     expect(body.roleBindings).toEqual([
       { role: "administrator", organizationId: result.organizationId, projectId: null, scopeKind: "registry", governanceScope: "none" },
     ]);
+  });
+
+  it("keeps the original full administrator when the organization setting is removed", async () => {
+    const args = input();
+    const first = await bootstrapOperator(fx.sql, args);
+    const rerun = await bootstrapOperator(fx.sql, { ...args, organizationName: undefined });
+    expect(rerun).toMatchObject({ subjectId: first.subjectId, roleGranted: false });
+    expect(await fx.sql`SELECT organization_id FROM core.role_bindings WHERE subject_id=${first.subjectId}`)
+      .toEqual([{ organization_id: first.organizationId }]);
+  });
+
+  it("can provision an owner later without changing the original administrator", async () => {
+    const args = input();
+    const first = await bootstrapOperator(fx.sql, { ...args, organizationName: undefined });
+    const rerun = await bootstrapOperator(fx.sql, args);
+    expect(rerun).toMatchObject({ subjectId: first.subjectId, created: false, roleGranted: false });
+    expect(rerun.organizationId).toBeTruthy();
+    expect(await bootstrapOperator(fx.sql, args)).toEqual(rerun);
+    expect(await fx.sql`SELECT s.organization_id, b.organization_id AS affiliation FROM core.subjects s
+      JOIN core.role_bindings b ON b.subject_id=s.id WHERE s.id=${first.subjectId}`)
+      .toEqual([{ organization_id: null, affiliation: null }]);
+  });
+
+  it("requires an organization for non-admin bootstrap", async () => {
+    await expect(bootstrapOperator(fx.sql, input({ role: "reviewer", organizationName: undefined })))
+      .rejects.toThrow(/organizationName/);
   });
 
   it("rerunning the same input keeps one organization and one subject", async () => {

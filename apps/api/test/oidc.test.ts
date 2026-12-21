@@ -761,6 +761,26 @@ describeDb("Google sign-in (WP4)", { timeout: 30_000 }, () => {
     const acceptStart = (provider: Provider, token: string) =>
       startSignIn(provider, { purpose: "invitation_accept", invitationToken: token, displayName: "Invited Person" });
 
+    it("only a Registry administrator can invite another administrator without an affiliation", async () => {
+      const [runtime] = await fx.appSql`SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`;
+      expect(runtime).toMatchObject({ rolsuper: false, rolbypassrls: false });
+      const email = `registry-admin-${randomUUID()}@example.com`;
+      const inviteAdmin = (token: string) => post("/api/v1/admin/invitations",
+        { email, access: { role: "administrator", identityBasis: "Verified operator identity" } },
+        { ...bearer(token), "idempotency-key": randomUUID() });
+      expect((await inviteAdmin(await signIn(app, fx.operatorB))).statusCode).toBe(403);
+      expect((await inviteAdmin(await signIn(app, fx.operatorA))).statusCode).toBe(200);
+      const claims = { sub: googleSub(), email, email_verified: true, hd: "example.com" };
+      for (let visit = 0; visit < 2; visit++) {
+        const login = await finish("google", await startSignIn("google"), { claims });
+        expect(login.statusCode).toBe(200);
+        const session = await get("/api/v1/auth/session", login.json().sessionToken);
+        expect(session.json().roleBindings).toEqual([expect.objectContaining({
+          role: "administrator", scopeKind: "registry", organizationId: null, projectId: null,
+        })]);
+      }
+    });
+
     it("activates exactly one approved project role on first Google sign-in", async () => {
       const admin = await signIn(app, fx.operatorA);
       const email = `invited-reviewer-${randomUUID()}@example.com`;
