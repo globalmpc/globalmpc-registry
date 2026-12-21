@@ -15,8 +15,26 @@ const decodeReport = (rawReport: Uint8Array) =>
   decodeAbiParameters(receiverReportAbi, bytesToHex(rawReport.slice(REPORT_METADATA_HEADER_LENGTH)));
 
 describe("SDKWorkflow", () => {
-  test("delivers an HTTP-only batch using the normalized lookup receiver", () => {
+  test("requires an explicit HTTP-only mainnet configuration", () => {
     const { config } = fixture();
+    const main = { ...config, chainId: "56", chainName: "binance_smart_chain-mainnet",
+      anchorTriggerSigner: config.receiver, batchLookupUrl: "https://registry.example/api/v1/public/cre-batches",
+      schedule: "", workflowEpoch: "1" };
+    for (const patch of [{ chainId: "97" }, { chainName: "binance_smart_chain-testnet" },
+      { anchorTriggerSigner: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266" },
+      { anchorTriggerSigner: "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a" },
+      { schedule: config.schedule }, { workflowEpoch: undefined }, { anchorTriggerSigner: undefined },
+      { allowLocalHttp: true }, { batchLookupUrl: "http://localhost/api/v1/public/cre-batches" }]) {
+      expect(() => validateConfig({ ...main, ...patch })).toThrow();
+    }
+  });
+
+  for (const [chainId, chainName, selector] of [
+    ["31337", "anvil-devnet", 7759470850252068959n],
+    ["97", "binance_smart_chain-testnet", BSC_TESTNET_SELECTOR],
+    ["56", "binance_smart_chain-mainnet", 11344663589394136015n],
+  ] as const) test(`delivers an HTTP-only batch to ${chainName}`, () => {
+    const config = { ...fixture().config, chainId, chainName };
     const batchLookupUrl = "https://registry.example/api/v1/public/cre-batches";
     const anchorConfig = { ...config, receiver: getAddress(config.receiver), schedule: "", anchorTriggerSigner: config.receiver, workflowEpoch: "2", batchLookupUrl };
     expect(initWorkflow(anchorConfig)).toHaveLength(1);
@@ -35,9 +53,10 @@ describe("SDKWorkflow", () => {
       return { statusCode: 200, body: base64(JSON.stringify(canonical)) };
     };
     let writes = 0;
-    evmMock().writeReport = request => {
+    EvmMock.testInstance(selector).writeReport = request => {
       const payload = request.report!.rawReport.slice(REPORT_METADATA_HEADER_LENGTH);
       expect(payload).toHaveLength(352);
+      expect(BigInt(bytesToHex(payload.slice(32, 64)))).toBe(BigInt(chainId));
       expect(bytesToHex(payload.slice(192, 224))).toBe(batch.batchId);
       writes++;
       return successfulDelivery();
@@ -47,6 +66,9 @@ describe("SDKWorkflow", () => {
     expect(() => onAnchor(runtime, input({ ...batch, workflowEpoch: "1" }))).toThrow(ERRORS.identity);
     expect(() => onAnchor(runtime, input({ ...batch, root: canonical.root }))).toThrow(ERRORS.reportInvalid);
     expect(onAnchor(runtime, input(batch))).toBe(`0x${"03".repeat(32)}`);
+    const clock = vi.spyOn(runtime, "now").mockReturnValueOnce(new Date(0)).mockReturnValue(new Date(3_601_000));
+    expect(() => onAnchor(runtime, input(batch))).toThrow(ERRORS.lifetime);
+    clock.mockRestore();
     expect(writes).toBe(1);
   });
 

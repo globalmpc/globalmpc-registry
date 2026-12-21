@@ -1,3 +1,4 @@
+import { isPublicDevAddress } from "@mpc/config/dev-keys";
 import URL from "core-js-pure/features/url/index.js";
 import { createCreReportRequest, creReport } from "@mpc/api-contract/cre";
 import { encodeAbiParameters, keccak256, parseAbiParameters, stringToHex, type Hex } from "viem";
@@ -7,9 +8,11 @@ import { z } from "zod";
 export const ANVIL_SELECTOR = 7759470850252068959n;
 /** Official chain-selectors registry: BSC testnet (97). */
 export const BSC_TESTNET_SELECTOR = 13264668187771770619n;
+export const BSC_MAINNET_SELECTOR = 11344663589394136015n;
 export function chainSelector(config: Pick<Config, "chainId" | "chainName">): bigint {
   if (config.chainId === "31337" && config.chainName === "anvil-devnet") return ANVIL_SELECTOR;
   if (config.chainId === "97" && config.chainName === "binance_smart_chain-testnet") return BSC_TESTNET_SELECTOR;
+  if (config.chainId === "56" && config.chainName === "binance_smart_chain-mainnet") return BSC_MAINNET_SELECTOR;
   throw new WorkflowError(ERRORS.chain);
 }
 export const MAX_REPORT_BYTES = 16384;
@@ -26,7 +29,7 @@ export const REPORT_ABI_BYTES = 288;
 export const ERRORS = {
   configTooLarge: "configuration too large",
   configInvalid: "invalid workflow configuration",
-  chain: "only configured Anvil (31337) or BSC testnet (97) is supported",
+  chain: "expected matching Anvil (31337), BSC testnet (97) or BSC mainnet (56) chain and name",
   receiver: "invalid receiver",
   ttl: "invalid report TTL",
   gas: "invalid gas limit",
@@ -155,7 +158,8 @@ function validateSchedule(config: z.infer<typeof configInput>): void {
 
 function validateAnchorTrigger(config: z.infer<typeof configInput>): void {
   if (config.anchorTriggerSigner !== undefined
-    && (!addressPattern.test(config.anchorTriggerSigner) || config.anchorTriggerSigner.toLowerCase() === zeroAddress)) {
+    && (!addressPattern.test(config.anchorTriggerSigner) || config.anchorTriggerSigner.toLowerCase() === zeroAddress
+      || (config.chainId !== "31337" && isPublicDevAddress(config.anchorTriggerSigner)))) {
     throw new WorkflowError(ERRORS.configInvalid);
   }
   if (config.anchorTriggerSigner) {
@@ -174,7 +178,10 @@ export function validateConfig(input: unknown): Config {
   const config = parsed.data;
   validateSchedule(config);
   // Exact chain/name pairs prevent selecting a different EVM capability than the report domain.
-  chainSelector(config);
+  if (chainSelector(config) === BSC_MAINNET_SELECTOR
+    && (config.schedule || !config.anchorTriggerSigner || !config.workflowEpoch || config.allowLocalHttp)) {
+    throw new WorkflowError(ERRORS.configInvalid);
+  }
   const receiver = config.receiver.toLowerCase();
   if (!addressPattern.test(config.receiver) || receiver === zeroAddress) throw new WorkflowError(ERRORS.receiver);
   validateAnchorTrigger(config);

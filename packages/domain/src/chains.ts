@@ -73,20 +73,6 @@ export function parseSupportedChainId(raw: string): SupportedChainId | null {
   return isSupportedChainId(value) ? value : null;
 }
 
-/**
- * Chains where the anchor worker **may** be configured to sign alone as an EOA.
- *
- * Only the local chain. On mainnet the Safe multisig holds the submitter role, and no
- * setting may open a path around it. Being in this set does not enable anything — the worker
- * still needs the chain listed explicitly in `ANCHOR_EOA_CHAIN_IDS`; the default lists only the
- * local chain.
- */
-export const EOA_ANCHOR_ELIGIBLE_CHAIN_IDS = [LOCAL_CHAIN_ID] as const;
-
-export function isEoaAnchorEligibleChainId(value: number): boolean {
-  return (EOA_ANCHOR_ELIGIBLE_CHAIN_IDS as readonly number[]).includes(value);
-}
-
 /** `56 (BSC mainnet), 97 (BSC testnet), …` — for messages that list the allowed chains. */
 export function describeChains(ids: readonly SupportedChainId[]): string {
   return ids.map((id) => `${id} (${CHAIN_LABELS[id]})`).join(", ");

@@ -11,14 +11,14 @@ import { connectAs } from "./connect-as";
  * spec covers what follows: once the worker actually submits and the confirmation depth
  * is reached, does the public proof's `included` become true.
  *
- * **Runs only when anvil and the anchor worker are up.** Otherwise it skips — a missing
+ * **Runs only when a chain 97 CRE worker (local Anvil in CI) is running.** Otherwise it skips — a missing
  * test is better than a green one that pretends. Enable with `E2E_CHAIN=1`.
  */
 
 const CHAIN_ENABLED = process.env["E2E_CHAIN"] === "1";
 
 test.describe("chain confirmation", () => {
-  test.skip(!CHAIN_ENABLED, "requires anvil and the anchor worker (E2E_CHAIN=1)");
+  test.skip(!CHAIN_ENABLED, "requires a CRE worker for chain 97 (E2E_CHAIN=1)");
   test.setTimeout(180_000);
 
   test("a published record becomes included=true after chain confirmation", async ({ page }) => {

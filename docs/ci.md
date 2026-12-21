@@ -122,6 +122,13 @@ The manager's Registry workflow separates full application coverage/migration ch
 browser/chain journeys, with one PostgreSQL service per job. Browser batches remain sequential
 within their job, and the schema is reset before the anchor worker starts.
 
+For the CRE chain journeys, build the Foundry test artifacts and start Anvil on loopback
+port 8545 with chain ID 97 and one-second blocks. Run `pnpm --filter @mpc/anchor-worker exec
+tsx test/cre-browser.mjs` with the isolated worker login. The fixture deploys the Receiver
+proxy and local forwarder and simulates CRE delivery using the Registry lookup and report
+encoder. It exercises the real worker and confirmation path without contacting a live DON.
+Run the browser specs with `E2E_CHAIN=1` and `E2E_SKIP_SEED=1` against the same seeded database.
+
 `E2E_WEB_SERVER=built` selects `next start` after `pnpm --filter @mpc/web build`;
 `dev` (the local default) selects `next dev`. The manager's `e2e-web-server` input selects
 the comparison mode. Include build and installation time when comparing runs, and record

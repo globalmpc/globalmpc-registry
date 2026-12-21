@@ -9,8 +9,11 @@ import {
 import type { SecretAudit } from "@mpc/config";
 import {
   BSC_MAINNET_CHAIN_ID,
+  BSC_TESTNET_CHAIN_ID,
   describeChains,
   isSupportedChainId,
+  LOCAL_CHAIN_ID,
+  sameChainEnvironment,
   SUPPORTED_CHAIN_IDS,
 } from "@mpc/domain";
 
@@ -32,6 +35,8 @@ const SECRET_VARIABLES = [
   "OBJECT_SECRET_ACCESS_KEY",
   "EDGE_PROXY_SECRET",
   "GOOGLE_CLIENT_SECRET",
+  "CHAIN_RPC_URL",
+  "CRE_CHAIN_RPC_URL",
 ] as const;
 /** A setting that no longer exists: unset or empty only. */
 function removedSetting(message: string) {
@@ -62,10 +67,10 @@ const schema = z.object({
     .refine((value) => isSupportedChainId(value), {
       message: `CHAIN_ID must be one of ${describeChains(SUPPORTED_CHAIN_IDS)}`,
     }),
-  // CRE delivery may target BSC Testnet independently of the local development chain.
-  ANCHOR_SUBMISSION_CHAIN_ID: z.literal("97").optional(),
-  ANCHOR_SUBMISSIONS_ENABLED: z.enum(["true", "false"]).default("true"),
-  CRE_CHAIN_ID: z.string().regex(/^(97|31337)$/).optional(),
+  ANCHOR_SUBMISSION_CHAIN_ID: z.enum(["56", "97"]).optional(),
+  ANCHOR_SUBMISSIONS_ENABLED: z.enum(["true", "false"]).optional(),
+  ANCHOR_WORKER_EXPECTED: z.enum(["true", "false"]).optional(),
+  CRE_CHAIN_ID: z.enum(["56", "97", "31337"]).optional(),
   CRE_CHAIN_RPC_URL: z.string().url().optional(),
   SESSION_SECRET: z.string().min(32, "SESSION_SECRET must be at least 32 characters"),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -304,6 +309,7 @@ export interface AppConfig {
   readonly chainRpcUrl: string | null;
   readonly anchorChainId: number;
   readonly anchorSubmissionsEnabled: boolean;
+  readonly anchorWorkerExpected?: boolean;
   readonly creChainId: number;
   readonly creChainRpcUrl: string | null;
   readonly governanceTokenAddress: string | null;
@@ -414,10 +420,9 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
 
   const value = parsed.data;
 
-  if (value.ANCHOR_SUBMISSION_CHAIN_ID && value.CHAIN_ID === BSC_MAINNET_CHAIN_ID) {
-    throw new ConfigError("ANCHOR_SUBMISSION_CHAIN_ID cannot select BSC testnet for a mainnet deployment");
-  }
-
+  const anchorChainId = resolveSubmissionChain(value);
+  const anchorSubmissionsEnabled = submissionsEnabled(value, anchorChainId);
+  validateGovernanceRpc(value);
   const objectStore = configureObjectStore(value);
 
   return {
@@ -425,8 +430,11 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     databaseUrl: value.DATABASE_URL,
     developmentGoogleWorkspace: value.DEPLOY_ENVIRONMENT === "develop" && value.CHAIN_ID === 97,
     chainId: value.CHAIN_ID,
-    anchorChainId: Number(value.ANCHOR_SUBMISSION_CHAIN_ID ?? value.CHAIN_ID),
-    anchorSubmissionsEnabled: value.ANCHOR_SUBMISSIONS_ENABLED === "true",
+    anchorChainId,
+    ...(value.ANCHOR_WORKER_EXPECTED === undefined && anchorChainId === LOCAL_CHAIN_ID ? {} : {
+      anchorWorkerExpected: value.ANCHOR_WORKER_EXPECTED !== "false",
+    }),
+    anchorSubmissionsEnabled,
     ...resolveCreChain(value),
     sessionSecret: value.SESSION_SECRET,
     nodeEnv: value.NODE_ENV,
@@ -457,9 +465,55 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
   };
 }
 
+function resolveSubmissionChain(value: z.infer<typeof schema>) {
+  for (const key of ["ANCHOR_SUBMISSION_CHAIN_ID", "CRE_CHAIN_ID"] as const) {
+    if (value[key] && !sameChainEnvironment(value.CHAIN_ID, Number(value[key]))) {
+      throw new ConfigError(`${key} cannot mix mainnet and testnet deployments`);
+    }
+  }
+
+  const anchorChainId = Number(value.ANCHOR_SUBMISSION_CHAIN_ID ?? value.CRE_CHAIN_ID ?? value.CHAIN_ID);
+  if (value.ANCHOR_SUBMISSION_CHAIN_ID && value.CRE_CHAIN_ID && Number(value.CRE_CHAIN_ID) !== anchorChainId) {
+    throw new ConfigError("CRE batch delivery requires a matching BSC submission chain");
+  }
+  if (anchorChainId === LOCAL_CHAIN_ID && value.ANCHOR_SUBMISSIONS_ENABLED === "true") {
+    throw new ConfigError("CRE batch delivery requires a BSC submission chain");
+  }
+
+  return anchorChainId;
+}
+
+function submissionsEnabled(value: z.infer<typeof schema>, anchorChainId: number) {
+  // A write freeze can leave a reconciliation worker running. Only a deployment
+  // declaration may suppress stale alerts, and never while writes are enabled.
+  if (value.ANCHOR_WORKER_EXPECTED === "false" && value.ANCHOR_SUBMISSIONS_ENABLED !== "false") {
+    throw new ConfigError("ANCHOR_WORKER_EXPECTED=false requires ANCHOR_SUBMISSIONS_ENABLED=false");
+  }
+  return value.ANCHOR_SUBMISSIONS_ENABLED === undefined
+    ? anchorChainId === BSC_TESTNET_CHAIN_ID && (value.CHAIN_ID === BSC_TESTNET_CHAIN_ID || !!value.ANCHOR_SUBMISSION_CHAIN_ID)
+    : value.ANCHOR_SUBMISSIONS_ENABLED === "true";
+}
+
+function validateGovernanceRpc(value: z.infer<typeof schema>) {
+  if (value.GOVERNANCE_TOKEN_ADDRESS && (!value.CHAIN_RPC_URL || !/^https?:\/\//i.test(value.CHAIN_RPC_URL))) {
+    throw new ConfigError("GOVERNANCE_TOKEN_ADDRESS requires an HTTP(S) CHAIN_RPC_URL");
+  }
+  if (value.CHAIN_ID === BSC_MAINNET_CHAIN_ID && value.GOVERNANCE_TOKEN_ADDRESS &&
+      value.CHAIN_RPC_URL && !/^https:\/\//i.test(value.CHAIN_RPC_URL)) {
+    throw new ConfigError("BSC mainnet governance reads require an HTTPS RPC URL");
+  }
+}
+
 function resolveCreChain(value: z.infer<typeof schema>) {
   const creChainId = Number(value.CRE_CHAIN_ID ?? value.CHAIN_ID);
   const creChainRpcUrl = value.CRE_CHAIN_RPC_URL ?? (creChainId === value.CHAIN_ID ? value.CHAIN_RPC_URL ?? null : null);
+  // Validate after selecting the endpoint so the Registry fallback follows the same policy.
+  if (creChainId === BSC_MAINNET_CHAIN_ID && creChainRpcUrl && !/^https:\/\//i.test(creChainRpcUrl)) {
+    throw new ConfigError("BSC mainnet CRE reads require an HTTPS RPC URL");
+  }
+  if (creChainRpcUrl && !/^https?:\/\//i.test(creChainRpcUrl)) {
+    throw new ConfigError("CRE reads require a valid HTTP or HTTPS RPC URL");
+  }
   return { creChainId, creChainRpcUrl };
 }
 

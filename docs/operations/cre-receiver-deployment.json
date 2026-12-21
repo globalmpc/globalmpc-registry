@@ -3,7 +3,7 @@
   "chainId": 97,
   "network": "BSC Testnet",
   "proxy": "0x196775748613982cad018053fD7c73cc421a6911",
-  "implementation": "0xf214B75289009765Dab9BB193Bb4Ad6237a67753",
+  "implementation": "0x4e50F6F1990168ac484a47daf94B7979cD4c05e3",
   "owner": "0xb4BED63690D1A7DB7E7a1f856eE42F82ECf22D3f",
   "emergencyPauser": "0xb4BED63690D1A7DB7E7a1f856eE42F82ECf22D3f",
   "upgradeAuthority": "0xb4BED63690D1A7DB7E7a1f856eE42F82ECf22D3f",
@@ -14,32 +14,32 @@
   "upgradesLocked": false,
   "paused": false,
   "workflowConfigured": true,
-  "sourceCommit": "38750622829f7f998fab6f71419e110ec9a08573",
+  "sourceCommit": "b2f533f35c8753bdf2756871080d12476395c762",
   "compiler": "0.8.28",
   "openzeppelin": "5.6.1",
   "transactions": [
     {
       "action": "deployImplementation",
-      "hash": "0x0032ac46bf18f6ca9fd01c904cf69f33a47db09532ce9a7edaab9df21889da82",
-      "blockNumber": "148409031",
-      "gasUsed": "2712931",
-      "feeWei": "271293100000000"
+      "hash": "0xcf9ae80042d4dd74a47c2b749d9366770f9b67dc3522c3202941576e22c43047",
+      "blockNumber": "149175692",
+      "gasUsed": "2736499",
+      "feeWei": "273649900000000"
     },
     {
       "action": "upgradeToAndCall",
-      "hash": "0x3bb5c953ce34f5106c5d06d2af8a58b22538de5002d92cdcf961d0f78decbe91",
-      "blockNumber": "148409060",
-      "gasUsed": "39961",
-      "feeWei": "3996100000000"
+      "hash": "0x77f9e1aa59b9802a3bd0233176cbb95a266cedf89fbded1bc8fafa24908f3fe6",
+      "blockNumber": "149175738",
+      "gasUsed": "39951",
+      "feeWei": "3995100000000"
     }
   ],
   "runtimeHashes": {
-    "0xf214B75289009765Dab9BB193Bb4Ad6237a67753": "0xc850984e8ac5a4b7c7cc30380e6513b002ad86d153adaba76c14bb5989d49c23",
+    "0x4e50F6F1990168ac484a47daf94B7979cD4c05e3": "0x1b077169d5e892950c9edfb0e5b0003ab2121b354ebea59e05b5ddc463220b4f",
     "0x196775748613982cad018053fD7c73cc421a6911": "0xe40314a2c5743a638367b1f9c32a6cd8c626dc4b7bed49598f6b3f560a897a56"
   },
-  "verifiedAt": "2026-12-14T10:08:53.291Z",
-  "finalizedBlock": "148409093",
-  "finalizedBlockHash": "0x6a7b6883f6220ab82bc19ccbc8fcf810b0581e384e9690d5892b199b7ccacabe",
+  "verifiedAt": "2026-12-18T10:14:15.836Z",
+  "finalizedBlock": "149175741",
+  "finalizedBlockHash": "0x6a678b7ad0401916120b32c2c94152b13cabee2ee6b3b53fd53276bb49ba198b",
   "liveCREExecutionVerified": false,
   "workflowId": "0x00e0104cea697af27ca5ba3b8c1dc04c7482a64f8ac8a67ba87833400540b7bc",
   "workflowOwner": "0xdb06B0754Db2c24d5Fd6e7a646869476eeBF02aF",

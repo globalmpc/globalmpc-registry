@@ -152,6 +152,7 @@ const transitionSchema = z.object({
 export interface GovernanceChain {
   /** Current head block. Used to fix the snapshot point. */
   headBlockNumber(): Promise<number>;
+  finalizedBlockNumber(): Promise<number>;
   readBalance: BalanceReader;
   /** Quorum denominator. Read at the same block as the weights. */
   readTotalSupply(input: {
@@ -488,15 +489,15 @@ const PROPOSAL_LIST_LIMIT = 100;
  * It is the subject's one active wallet (0130): there is nothing to designate. Without one there
  * is no weight to read, so the vote is refused rather than counted as zero.
  */
-async function governanceWallet(tx: postgres.TransactionSql, subjectId: string): Promise<string> {
+async function governanceWallet(tx: postgres.TransactionSql, subjectId: string, chainId: number): Promise<string> {
   const [row] = await tx<{ wallet_address: string }[]>`
     SELECT w.wallet_address FROM core.wallet_identities w
-    WHERE w.subject_id = ${subjectId} AND w.disabled_at IS NULL
+    WHERE w.subject_id = ${subjectId} AND w.chain_id = ${chainId} AND w.disabled_at IS NULL
   `;
   if (!row) {
     throw unprocessable(
       GOVERNANCE_WALLET_REQUIRED,
-      "Bind a signing wallet before voting on an on-chain snapshot proposal: its balance is your weight",
+      "Bind a signing wallet on the snapshot chain before voting",
     );
   }
   return row.wallet_address;
@@ -916,7 +917,11 @@ export async function registerGovernanceRoutes(
            * second wallet's balance, and the new holder of the old wallet could vote with its
            * balance a second time (`governance_votes_weight_wallet_key`, 0130).
            */
-          const snapshot = proposal.snapshot_block !== null && proposal.snapshot_token_address !== null;
+          const snapshot = proposal.eligible_weight_source === "onchain_total_supply" ||
+            proposal.snapshot_block !== null || proposal.snapshot_token_address !== null || proposal.snapshot_chain_id !== null;
+          if (snapshot && (!proposal.snapshot_token_address || !proposal.snapshot_chain_id || !(Number(proposal.snapshot_block) > 0))) {
+            throw unprocessable("VOTE_WEIGHT_UNAVAILABLE", "Incomplete voting snapshot");
+          }
           const [prior] = await tx<PriorVote[]>`
             SELECT weight::text, weight_wallet_address FROM core.governance_votes
             WHERE proposal_id = ${proposal.id} AND voter_subject_id = ${session.subjectId!}
@@ -926,7 +931,8 @@ export async function registerGovernanceRoutes(
             snapshot && prior
               ? { weight: BigInt(prior.weight), source: "onchain_snapshot", walletAddress: prior.weight_wallet_address }
               : await (async () => {
-                  const walletAddress = snapshot ? await governanceWallet(tx, session.subjectId!) : null;
+                  const walletAddress = snapshot ? await governanceWallet(tx, session.subjectId!, proposal.snapshot_chain_id!) : null;
+                  const reader = chainForSpace(chain, proposal.space);
                   const weight = await resolveVoteWeight(
                     tx,
                     {
@@ -938,10 +944,12 @@ export async function registerGovernanceRoutes(
                     },
                     // Weight is never read from a token outside the space. For proposals without a
                     // snapshot this is never called.
-                    chainForSpace(chain, proposal.space)?.readBalance ??
-                      (async () => {
-                        throw new Error("Chain client is not configured");
-                      }),
+                    async input => {
+                      if (!reader || reader.chainId !== proposal.snapshot_chain_id) {
+                        throw new Error("Snapshot chain unavailable");
+                      }
+                      return reader.readBalance(input);
+                    },
                   );
                   return { weight: weight.weight, source: weight.source, walletAddress };
                 })();
@@ -1160,24 +1168,25 @@ async function resolveVotingSnapshot(
 
   if (toState === "voting") {
     if (spaceChain?.tokenAddress) {
-      snapshotBlock = snapshotBlockFor(
-        await spaceChain.headBlockNumber(),
-        spaceChain.confirmationDepth,
-      );
-
       let totalSupply: bigint;
       try {
+        const [head, finalized] = await Promise.all([spaceChain.headBlockNumber(), spaceChain.finalizedBlockNumber()]);
+        if (!Number.isSafeInteger(head) || !Number.isSafeInteger(finalized) || finalized > head) {
+          throw new Error("Invalid governance heights");
+        }
+        snapshotBlock = Math.min(snapshotBlockFor(head, spaceChain.confirmationDepth), finalized);
+        if (!Number.isSafeInteger(snapshotBlock) || snapshotBlock <= 0) throw new Error("Snapshot unavailable");
         totalSupply = await spaceChain.readTotalSupply({
           tokenAddress: spaceChain.tokenAddress,
           blockNumber: snapshotBlock,
         });
-      } catch (error) {
+      } catch {
         // Reading a lookup failure as 0 makes quorum always pass. 0 is
         // the fact "no voting power"; failure is "unknown".
         throw unprocessable(
           "ELIGIBLE_WEIGHT_UNAVAILABLE",
           "Cannot open voting: total supply at the snapshot block could not be read",
-          { blockNumber: String(snapshotBlock), reason: String(error).slice(0, 200) },
+          { blockNumber: String(snapshotBlock) },
         );
       }
 

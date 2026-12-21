@@ -88,7 +88,7 @@ test('full ESM/tsx traces and logs export once; off/outage remain usable', async
   assert.equal((await run(true,'http://127.0.0.1:1')).code,0,'collector outage must not stop the app');
 });
 
-test('protected RPC/Safe origins never export credentials; ordinary requests still trace', async (t) => {
+test('protected RPC origins never export credentials; ordinary requests still trace', async (t) => {
   const batches = [];
   const collector = createServer((req, res) => {
     const chunks = [];
@@ -113,9 +113,8 @@ test('protected RPC/Safe origins never export credentials; ordinary requests sti
   for (const env of [
     { CHAIN_RPC_URL: secretUrl },
     { CRE_CHAIN_RPC_URL: secretUrl },
-    { SAFE_SERVICE_URL: secretUrl },
-    { SAFE_SERVICE_URL: 'env:PROTECTED_SAFE', PROTECTED_SAFE: secretUrl },
-    { SAFE_SERVICE_URL: 'file:'+dir+'/endpoint' },
+    { CRE_CHAIN_RPC_URL: 'env:PROTECTED_CRE', PROTECTED_CRE: secretUrl },
+    { CRE_CHAIN_RPC_URL: 'file:'+dir+'/endpoint' },
   ]) {
     batches.length = 0;
     const result = await run(true, endpoint, false, source, env);

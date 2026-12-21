@@ -45,31 +45,9 @@ contract DeployRegistryAnchorTest is Test, DevKeyGuard {
         script.run();
     }
 
-    /// @dev The worker and the API refuse the same addresses through `packages/config`. Two
-    ///      hand-kept lists drift; this reads the TypeScript source and fails when they do.
-    function test_DevAddressListsMatchTheTypeScriptSource() public view {
-        string memory source = vm.readFile("../packages/config/src/dev-keys.ts");
-        _assertSameList(_tsList(source, "ANVIL_DEV_ADDRESSES"), anvilDevAddresses(), "ANVIL_DEV_ADDRESSES");
-        _assertSameList(
-            _tsList(source, "COMMITTED_FIXTURE_ADDRESSES"), committedFixtureAddresses(), "COMMITTED_FIXTURE_ADDRESSES"
-        );
-    }
-
-    /// @dev The quoted strings between `NAME: readonly string[] = [` and the closing `];`.
-    function _tsList(string memory source, string memory name) private pure returns (string[] memory list) {
-        string[] memory afterOpen = vm.split(source, string.concat(name, ": readonly string[] = ["));
-        require(afterOpen.length == 2, string.concat(name, " not found exactly once in dev-keys.ts"));
-        string[] memory quoted = vm.split(vm.split(afterOpen[1], "];")[0], "\"");
-        list = new string[](quoted.length / 2);
-        for (uint256 i = 0; i < list.length; i++) {
-            list[i] = quoted[2 * i + 1];
-        }
-    }
-
-    function _assertSameList(string[] memory expected, address[] memory actual, string memory name) private pure {
-        assertEq(actual.length, expected.length, name);
-        for (uint256 i = 0; i < actual.length; i++) {
-            assertEq(vm.toLowercase(vm.toString(actual[i])), expected[i], name);
-        }
+    function test_DevAddressListsMatchSharedConfiguration() public view {
+        string memory source = vm.readFile("../packages/config/src/dev-addresses.json");
+        assertEq(vm.parseJsonAddressArray(source, ".ANVIL_DEV_ADDRESSES"), anvilDevAddresses());
+        assertEq(vm.parseJsonAddressArray(source, ".COMMITTED_FIXTURE_ADDRESSES"), committedFixtureAddresses());
     }
 }

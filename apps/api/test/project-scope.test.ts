@@ -117,7 +117,7 @@ describeDb("project scope and read authorization", () => {
 
   beforeAll(async () => {
     fx = await setupFixture();
-    app = await buildServer(loadConfig(testEnv()), fx.appSql);
+    app = await buildServer(loadConfig(testEnv({ ANCHOR_SUBMISSION_CHAIN_ID: "97" })), fx.appSql);
     foreign = await seedForeignOrganization();
 
     tokens = {

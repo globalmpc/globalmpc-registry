@@ -1,0 +1,92 @@
+# Run with promtool test rules config/observability/alerts.test.yml
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'mpc_worker_expected{instance="retired",state="anchor"}'
+        values: '0x12'
+      - series: 'mpc_worker_seconds_since_heartbeat{instance="retired",state="anchor"}'
+        values: '900x12'
+      - series: 'mpc_worker_seconds_since_heartbeat{instance="retired",state="scan"}'
+        values: '900x12'
+      - series: 'mpc_worker_seconds_since_heartbeat{instance="standalone",state="anchor"}'
+        values: '900x12'
+      - series: 'mpc_worker_expected{instance="restart",state="anchor"}'
+        values: '0x3 1x8'
+      - series: 'mpc_worker_seconds_since_heartbeat{instance="restart",state="anchor"}'
+        values: '900x10 10x1'
+      - series: 'mpc_worker_expected{instance="missing",state="anchor"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MpcWorkerHeartbeatStale
+        exp_alerts:
+          - exp_labels: {instance: retired, state: scan, severity: page}
+            exp_annotations: {summary: "scan worker has not signalled for over 5 minutes"}
+          - exp_labels: {instance: standalone, state: anchor, severity: page}
+            exp_annotations: {summary: "anchor worker has not signalled for over 5 minutes"}
+          - exp_labels: {instance: restart, state: anchor, severity: page}
+            exp_annotations: {summary: "anchor worker has not signalled for over 5 minutes"}
+      - eval_time: 12m
+        alertname: MpcWorkerHeartbeatStale
+        exp_alerts:
+          - exp_labels: {instance: retired, state: scan, severity: page}
+            exp_annotations: {summary: "scan worker has not signalled for over 5 minutes"}
+          - exp_labels: {instance: standalone, state: anchor, severity: page}
+            exp_annotations: {summary: "anchor worker has not signalled for over 5 minutes"}
+      - eval_time: 12m
+        alertname: MpcAnchorWorkerNeverSeen
+        exp_alerts:
+          - exp_labels: {instance: missing, state: anchor, severity: page}
+            exp_annotations: {summary: "Anchor worker is expected but has never reported"}
+  - interval: 1m
+    input_series:
+      - series: 'mpc_worker_binding_unavailable{state="anchor"}'
+        values: '1x6 0x6'
+      - series: 'mpc_worker_expected{state="anchor"}'
+        values: '1x12'
+      - series: 'mpc_worker_binding_unavailable{state="anchor",instance="retired"}'
+        values: '1x12'
+      - series: 'mpc_worker_expected{state="anchor",instance="retired"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: MpcAnchorBindingUnavailable
+        exp_alerts:
+          - exp_labels: { severity: page, state: anchor }
+            exp_annotations: { summary: "Queued batches cannot obtain the CRE Receiver binding" }
+      - eval_time: 8m
+        alertname: MpcAnchorBindingUnavailable
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'mpc_anchor_oldest_included_seconds{state="included"}'
+        values: '3600 3660 stale'
+    alert_rule_test:
+      - {eval_time: 0m, alertname: MpcAnchorFinalityDelayed, exp_alerts: []}
+      - eval_time: 1m
+        alertname: MpcAnchorFinalityDelayed
+        exp_alerts:
+          - exp_labels: {state: included, severity: page}
+            exp_annotations: {summary: "An included anchor remains unconfirmed over an hour after submission"}
+      - {eval_time: 2m, alertname: MpcAnchorFinalityDelayed, exp_alerts: []}
+  - interval: 1m
+    input_series:
+      - series: 'mpc_gauge_refresh_success{instance="down",state="all"}'
+        values: '0x12'
+      - series: 'mpc_gauge_refresh_success{instance="missing",state="all"}'
+        values: '1x12'
+      - series: 'mpc_gauge_refresh_success{instance="healthy",state="all"}'
+        values: '1x12'
+      - series: 'mpc_worker_seconds_since_heartbeat{instance="healthy",state="scan"}'
+        values: '3x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MpcScanWorkerNeverSeen
+        exp_alerts:
+          - exp_labels: { instance: missing, state: all, severity: page }
+            exp_annotations:
+              summary: "Scan worker has never reported — uploads get stuck in quarantine"

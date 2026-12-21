@@ -20,6 +20,10 @@ deploy/local-secrets
 config/local-secrets
 deploy/secrets
 config/secrets
+packages/cre-workflow/config.production.json
+packages/cre-workflow/config.dev.json
+packages/cre-workflow/*.local.json
+**/.cre_build_tmp.js
 
 # Secrets never enter the build context — `COPY . .` would bake them into a layer, and a layer
 # keeps them even after a later delete. `**/` also covers nested files such as
@@ -37,6 +41,7 @@ config/secrets
 # leaving it in would fail the web build's type check.
 apps/*/e2e
 apps/web/playwright.config.ts
+apps/anchor-worker/test/cre-browser.mjs
 
 # design-system/dist is **not excluded.** It is a committed artifact and the exports of
 # `@mpc/design` point to it; excluding it leaves the web build unable to find the CSS.

@@ -18,6 +18,8 @@ export async function registerHealthRoutes(
   metrics: MetricsRegistry | undefined,
   // No default: an ops endpoint left open because a caller forgot the guard is not a safe default.
   allowPeer: (peer: string | undefined) => boolean,
+  anchorChainId: number,
+  anchorWorkerExpected?: boolean,
 ): Promise<void> {
   /**
    * Peers outside `OPS_ENDPOINT_CIDRS` get the same answer as an unknown path.
@@ -63,28 +65,40 @@ export async function registerHealthRoutes(
         const rows = await sql<{ metric: string; label: string; value: string }[]>`
           SELECT * FROM core.operational_gauges()
         `;
-        // A worker the API refuses (its service token revoked, or rotated without a deploy)
-        // stays alive and keeps a fresh heartbeat, so the liveness alerts stay quiet while
-        // nothing is scanned. Its heartbeat says so (`status: "unauthorized"`); 1 while it does,
-        // 0 otherwise, and no series for a worker that never reported.
-        const refused = await sql<{ label: string; value: number }[]>`
-          SELECT worker_kind AS label,
-                 CASE WHEN detail->>'status' = 'unauthorized' THEN 1 ELSE 0 END AS value
-          FROM core.worker_heartbeats WHERE worker_kind = 'scan'
+        // The generic anchor gauge timestamps the last writer on any chain.
+        // Select age and binding together for the configured submission target.
+        const workerStatus = await sql<{ label: string; status: string | null; age: string }[]>`
+          WITH samples AS (
+            SELECT worker_kind,
+              CASE WHEN worker_kind = 'anchor'
+                THEN detail->'chains'->${String(anchorChainId)}::text
+                ELSE coalesce(detail, '{}'::jsonb)
+              END AS sample
+            FROM core.worker_heartbeats WHERE worker_kind IN ('scan', 'anchor')
+          )
+          SELECT worker_kind AS label, sample->>'status' AS status,
+            greatest(0, floor(extract(epoch FROM now()) -
+              CASE WHEN worker_kind = 'anchor' THEN (sample->>'seen')::numeric END)) AS age
+          FROM samples WHERE worker_kind = 'scan' OR jsonb_typeof(sample->'seen') = 'number'
         `;
         metrics.setGauges([
-          ...rows.map((row) => ({
-            metric: row.metric,
-            label: row.label,
-            value: Number(row.value),
-          })),
-          ...refused.map((row) => ({
-            metric: "worker_unauthorized",
-            label: row.label,
-            value: Number(row.value),
-          })),
+          { metric: "gauge_refresh_success", label: "all", value: 1 },
+          // Keep the last observed heartbeat intact across retirement and restart.
+          ...(anchorWorkerExpected === undefined ? [] : [
+            { metric: "worker_expected", label: "anchor", value: Number(anchorWorkerExpected) },
+          ]),
+          ...rows.filter(row => row.metric !== "worker_seconds_since_heartbeat" || row.label !== "anchor")
+            .map(row => ({ metric: row.metric, label: row.label, value: Number(row.value) })),
+          ...workerStatus.flatMap(({ label, status, age }) => label === "anchor" ? [
+            { metric: "worker_seconds_since_heartbeat", label, value: Number(age) },
+            { metric: "worker_binding_unavailable", label, value: Number(status === "binding_unavailable") },
+          ] : [
+            { metric: "worker_unauthorized", label, value: Number(status === "unauthorized") },
+          ]),
         ]);
       } catch {
+        // Never present a previous heartbeat age or binding as a fresh sample.
+        metrics.setGauges([{ metric: "gauge_refresh_success", label: "all", value: 0 }]);
         metrics.incrementCounter("mpc_gauge_scrape_failed_total");
       }
 
