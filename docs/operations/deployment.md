@@ -50,9 +50,8 @@ mount `config/local-secrets/`. The application also supports optional `file:`, `
 | `DATABASE_URL` | `WORKER_DATABASE_URL` | Jobs, anchor and scan worker login |
 | `SESSION_SECRET` | `SESSION_SECRET` | API only |
 | `OBJECT_SECRET_ACCESS_KEY` | `OBJECT_SECRET_ACCESS_KEY` | API and scan worker |
-| `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | Testnet anchor worker only |
+| `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | Anchor worker only, on every chain including mainnet. The deployed key is readable from the synthesized CloudFormation template; see [CDK setup](../../cdk/README.md). |
 | `CRE_WORKFLOW_BINDING` (variable) | `CRE_WORKFLOW_BINDING` | Mainnet submissions require the deployed workflow ID and epoch, formatted as `0x<64 hex digits>:<epoch>`. Refresh both after rotation or resume. |
-| `CRE_TRIGGER_SIGNER_SECRET_ARN` (variable) | `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | Mainnet anchor worker only. Provision the external secret first following [CDK setup](../../cdk/README.md). |
 | `SCAN_SERVICE_TOKEN` | `SCAN_SERVICE_TOKEN` | Scan worker only (default: the value `scan-token` generates; see [Service tokens](#service-tokens)) |
 
 Compose uses separate `API_DATABASE_URL` and `WORKER_DATABASE_URL` inputs so a host-process
