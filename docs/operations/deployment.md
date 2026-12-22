@@ -50,7 +50,7 @@ mount `config/local-secrets/`. The application also supports optional `file:`, `
 | `DATABASE_URL` | `WORKER_DATABASE_URL` | Jobs, anchor and scan worker login |
 | `SESSION_SECRET` | `SESSION_SECRET` | API only |
 | `OBJECT_SECRET_ACCESS_KEY` | `OBJECT_SECRET_ACCESS_KEY` | API and scan worker |
-| `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | Anchor worker only, on every chain including mainnet. The deployed key is readable from the synthesized CloudFormation template; see [CDK setup](../../cdk/README.md). |
+| `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | `CRE_TRIGGER_SIGNER_PRIVATE_KEY` | Anchor worker only, on every chain including mainnet. On AWS it is read by reference from the anchor worker's service secret and appears in no template; see [CDK setup](../../cdk/README.md). |
 | `CRE_WORKFLOW_BINDING` (variable) | `CRE_WORKFLOW_BINDING` | Mainnet submissions require the deployed workflow ID and epoch, formatted as `0x<64 hex digits>:<epoch>`. Refresh both after rotation or resume. |
 | `SCAN_SERVICE_TOKEN` | `SCAN_SERVICE_TOKEN` | Scan worker only (default: the value `scan-token` generates; see [Service tokens](#service-tokens)) |
 
@@ -81,6 +81,36 @@ subdirectories). The API refuses any other reference when a sink is registered, 
 worker refuses it again before reading — so a sink cannot point the worker at its database
 URL or the signer key. Provision each sink's signing secret under one of those names
 (for Docker secrets, name the secret `webhook_<name>`).
+
+### AWS deployments: one Secrets Manager secret per service
+
+AWS deployments do not inject credential values at all. Each service reads its credentials by
+reference from one Secrets Manager secret of its own, and the CDK app is given only the secret's
+complete ARN (`API_SECRET_ARN`, `WEB_SECRET_ARN`, `JOBS_WORKER_SECRET_ARN`,
+`ANCHOR_WORKER_SECRET_ARN`, `SCAN_WORKER_SECRET_ARN`, `MIGRATE_SECRET_ARN`). Nothing in the app
+creates or writes a secret, so no credential is written into a template, a CDK asset or
+`cdk diff` output.
+
+Per environment, once:
+
+1. Create the six secrets (any naming scheme; one per service). Record each complete ARN,
+   suffix included, as the matching `*_SECRET_ARN` variable in `globalmpc-github-manager`.
+   A name or a suffix-less ARN fails synth: ECS resolves a Secrets Manager reference from
+   nothing less.
+2. Grant the deploy role `secretsmanager:PutSecretValue` on those six ARNs, and nothing else
+   write access to them. The task execution roles get `secretsmanager:GetSecretValue` from CDK,
+   each on its own service's secret only.
+
+On every deploy, before `cdk deploy`, the deploy job writes the environment's values into each
+secret as a JSON object keyed by the `SECRETS` names that service needs
+(`aws secretsmanager put-secret-value --secret-id <arn> --secret-string file://…`, the payload
+built from the job environment and never echoed). `cdk deploy` then runs with the same values in
+its environment, which synth reads to refuse bad input (a privileged database role, a token that
+is not a generated one, a development signing key) and to decide which optional secrets are wired
+up — but writes nowhere. Which keys each service's secret must hold is listed in
+[CDK setup](../../cdk/README.md) under `SECRET_REFERENCES`; a key a wired-up service expects and
+the secret does not hold stops that service's tasks from starting, with
+`ResourceNotFoundException` or `InvalidParameterException` on the task's stopped reason.
 
 ## Database roles for the operator CLIs
 
@@ -671,15 +701,15 @@ rescan affected uploads if needed.
 
 **Where else the value can be read.** Secrets Manager is not the only copy:
 
-- **The CloudFormation template.** CDK builds the secrets at synth from the GitHub-provided plain
-  values (the scan token's with `SecretValue.unsafePlainText`; the rest of `SECRETS` —
-  `SESSION_SECRET`, both database URLs, the testnet `CRE_TRIGGER_SIGNER_PRIVATE_KEY` — from the same plain
-  strings), so they are written in plain text into the synthesized template. Anyone allowed
-  `cloudformation:GetTemplate` on the stacks, or able to read the CDK asset (bootstrap) bucket,
-  can read them all. Treat both permissions as secret-read access: keep them to the deploy role
-  and break-glass operators, and include them when bounding a leak. Moving the values out of the
-  template (create the secrets outside CDK and reference them by name) is a follow-up, not part
-  of this change.
+- **The GitHub environment and the deploy job.** The values come from
+  `globalmpc-github-manager` into the deploy workflow's environment, and the job writes them into
+  the per-service Secrets Manager secrets (`put-secret-value`) before `cdk deploy`. Anyone who
+  can read that GitHub environment, or run a workflow in it, can read them. The synthesized
+  templates hold only `<secret-arn>:<KEY>::` pointers, so `cloudformation:GetTemplate`, the CDK
+  asset (bootstrap) bucket and `cdk diff` output expose no value; `secretsmanager:GetSecretValue`
+  on the service secrets is the AWS-side permission to bound instead, together with the task
+  execution roles that hold it. Synth does read the plain values, to refuse bad input before a
+  deploy, but writes none of them.
 - **The migration task's process environment.** ECS injects `SCAN_SERVICE_TOKEN` into the
   container's environment at start. The task script copies it into an unexported shell variable
   and unsets it before running anything, so neither the migration nor the CLI inherits it, but
