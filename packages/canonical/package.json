@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@noble/hashes": "2.5.0"
+    "@noble/hashes": "2.5.1"
   },
   "files": [
     "src"

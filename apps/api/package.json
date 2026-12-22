@@ -26,12 +26,12 @@
     "@mpc/policy": "workspace:*",
     "@mpc/storage": "workspace:*",
     "@mpc/ui": "workspace:*",
-    "@simplewebauthn/server": "14.2.0",
-    "fastify": "5.12.9",
+    "@simplewebauthn/server": "14.2.1",
+    "fastify": "5.12.10",
     "openid-client": "6.9.1",
     "otpauth": "9.6.0",
     "postgres": "^4.3.0",
-    "viem": "2.58.13",
+    "viem": "2.58.14",
     "zod": "4.6.7"
   },
   "devDependencies": {
