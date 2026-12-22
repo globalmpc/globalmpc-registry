@@ -6,6 +6,8 @@
 [![Contract coverage](https://img.shields.io/codecov/c/github/globalmpc/globalmpc-registry/main?flag=contracts&label=Contract%20coverage)](https://app.codecov.io/gh/globalmpc/globalmpc-registry)
 [![CodeQL](https://github.com/globalmpc/globalmpc-registry/actions/workflows/public-codeql.yml/badge.svg?branch=main)](https://github.com/globalmpc/globalmpc-registry/actions/workflows/public-codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/globalmpc/globalmpc-registry/badge)](https://scorecard.dev/viewer/?uri=github.com/globalmpc/globalmpc-registry)
+[![RegistryStatusReceiver audited by CertiK](https://img.shields.io/badge/CertiK-Audited-2362E8)](https://skynet.certik.com/projects/mpc)
+[![RegistryStatusReceiver audited by Beosin](https://img.shields.io/badge/Beosin-Audited-087F68)](https://beosin.com/audits/GlobalMPC_202612211318.pdf)
 
 MPC is developing infrastructure for mining real-world assets (RWAs).
 
@@ -46,6 +48,16 @@ See the [mainnet deployment](contracts/README.md#current-bsc-mainnet-receiver) a
 [testnet upgrade](contracts/README.md#current-bsc-testnet-receiver) records.
 
 Local development and CI create their own contract addresses.
+
+## Security Audits
+
+CertiK and Beosin independently audited the `RegistryStatusReceiver` smart contract.
+Both reports identify the BSC mainnet proxy and implementation listed above.
+
+| Auditor | Final report date | Audit record |
+|---|---|---|
+| CertiK | December 21, 2026 | [Mineral Project Coin (MPC)-2026-12 on Skynet](https://skynet.certik.com/projects/mpc) |
+| Beosin | December 21, 2026 | [GlobalMPC audit report (PDF)](https://beosin.com/audits/GlobalMPC_202612211318.pdf) |
 
 ## BNB Chain Configuration
 

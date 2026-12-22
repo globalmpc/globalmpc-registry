@@ -48,8 +48,10 @@ Do not redeploy the workflow just to enable the worker.
 
 1. Check HTTPS reachability of the recorded batch lookup URL from outside the deployment network.
 2. Configure both chain IDs as 56, the recorded proxy, RPC and matching HTTP trigger key in the
-   [deployment settings](deployment.md#secret-injection). Keep the private key
-   in secret storage. Only its public address belongs in CRE configuration.
+   [deployment settings](deployment.md#secret-injection). The key is the
+   `CRE_TRIGGER_SIGNER_PRIVATE_KEY` deployment secret on mainnet as on testnet, and it is
+   readable from the synthesized Workers template, so treat template and CDK asset-bucket access
+   as key access. Only its public address belongs in CRE configuration.
 3. Verify the active CRE ID and owner against the finalized Receiver and check the Safe policies.
    Enable submissions only after verification. Confirm an authorized batch through the Registry
    API, CRE, the proxy event, finality and public proof.
