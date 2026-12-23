@@ -138,7 +138,7 @@ verify the underlying mining asset or confer ownership or regulatory approval.
 
 ## Run Locally
 
-Requires Node.js 26.12.1+ (the 26 line the images and CI run); pnpm 10.33.0, Foundry 1.8.5 and Docker Compose. Docker images (Alpine) and CI use Node.js 26.15.0, which includes the October 2026 eMudhra CA security fix (26.12.1).
+Requires Node.js 26.12.1+ (the 26 line the images and CI run); pnpm 10.33.0, Foundry 1.8.5 and Docker Compose. Docker images (Alpine) and CI use Node.js 26.15.1, which includes the October 2026 eMudhra CA security fix (26.12.1).
 
 ```bash
 pnpm install --frozen-lockfile

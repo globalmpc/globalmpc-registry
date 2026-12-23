@@ -143,10 +143,71 @@ is missing:
   establish that an Aurora deployment can sign in. Verify the effective function owners and
   actual sign-in/session resolution before release; Aurora's `rds_superuser` is not PostgreSQL
   superuser. This change does not grant any role BYPASSRLS or relax these fail-closed functions.
-- **login-roles** needs superuser, or on PostgreSQL 16 or later a role with `CREATEROLE` and
-  `BYPASSRLS`, `ADMIN OPTION` on `mpc_app_login`/`mpc_worker_login` (or, for one not created yet,
-  on `mpc_app`/`mpc_worker`), and `USAGE WITH GRANT OPTION` on schemas `core`, `chain` and
-  `audit`. Before 16 only a superuser can give `mpc_worker_login` `BYPASSRLS`.
+- **When login-roles runs.** It is a step of the migration task (`docker/migrate-task.sh`),
+  after the migrations and before bootstrap, so a deploy creates or refreshes the roles without
+  anyone reaching the cluster by hand. It runs only when both `API_DATABASE_URL` and
+  `WORKER_DATABASE_URL` are set, which is how an environment opts in; with neither, the task
+  logs `login_roles.skipped` and leaves the roles untouched. One without the other fails the
+  task before anything is written, because half-made roles would surface later as a service that
+  cannot connect. The task connects as the cluster admin it already uses for the migrations, so
+  the step needs no credential of its own.
+- **Where the passwords come from.** Out of those two DSNs. They are what the services connect
+  with, so taking each role's password from the DSN that will use it leaves one source of truth:
+  there is no second variable that can drift, and no deploy that sets a role to one password
+  while handing its service another. The step also checks each DSN's username against
+  `API_DATABASE_ROLE`/`WORKER_DATABASE_ROLE` before touching anything — a DSN naming some other
+  role (the database owner, say) would otherwise have the run reset *that* role's password and
+  report success. A hand-run can still pass `APP_DB_PASSWORD`/`WORKER_DB_PASSWORD` instead, and
+  those win when both are given.
+- **What the step refuses.** Each DSN has to connect as the role named in
+  `API_DATABASE_ROLE`/`WORKER_DATABASE_ROLE` *and* address the same host, port and database as
+  the admin connection the task is using. The second check matters because the role names
+  default to the same two strings everywhere: a DSN copied from another environment names
+  `mpc_app_login`, carries a long password and passes every other check, and would install that
+  environment's credential on this database while the service it belongs to still connects
+  elsewhere. Nothing later would report it. A cluster reached through an alias has to be written
+  as the endpoint the task connects to; there is no bypass, because a bypass is what a copied
+  DSN would use. Neither message quotes the DSN or the username it supplied — a DSN written
+  without the colon between user and password puts the whole credential in the username field,
+  and these messages reach the deploy log.
+- **Changing a login role's password is not atomic with the rollout.** The step commits the new
+  password before bootstrap, token registration and the service stacks' rolling deploy. Tasks
+  already running hold the old value in their environment, so between the commit and the roll
+  they can open no new connections — existing ones are unaffected, since the password is checked
+  at connect. On an ordinary deploy the DSN is unchanged and the reset is to the value already in
+  force, so there is no window at all. It opens only when the DSN's password itself changes, and
+  it closes when the service stacks roll a few minutes later. If a deploy fails in between, the
+  roles and the running tasks are out of step until it is re-run: re-run the same deploy, or roll
+  the service stacks, rather than resetting anything by hand. A rotation with no window at all
+  would need two credentials live at once, retiring the old one after the replacement tasks are
+  healthy; that is a change of its own and is not what this step does.
+- **login-roles** needs superuser, or on PostgreSQL 16 or later a role with `CREATEROLE`,
+  `ADMIN OPTION` on `mpc_app_login`/`mpc_worker_login` (or, for one not created yet, on
+  `mpc_app`/`mpc_worker`), and `USAGE WITH GRANT OPTION` on schemas `core`, `chain` and `audit`.
+  It does **not** need `BYPASSRLS`: neither login role is created with that attribute, so a
+  managed cluster's master role (Aurora's `postgres`, which is `NOSUPERUSER` and holds no
+  `BYPASSRLS`) can run this step. The one exception is a login left `BYPASSRLS` by a deploy from
+  before that change: taking it off needs a connecting role holding `BYPASSRLS`, and the
+  preflight names that role before either password is reset. The result's `clearedBypassRls`
+  lists any role the run took it from. That refusal covers the whole run, password rotation
+  included, and there is no flag to skip it — on a cluster whose admin cannot clear the
+  attribute, run `ALTER ROLE "<login>" NOBYPASSRLS` once as a role that holds `BYPASSRLS` (or as
+  a superuser) and re-run the step, which needs no such privilege afterwards.
+- **What login-roles refuses.** A name that is one of the fixed parents (`mpc_app`,
+  `mpc_worker`); the same name for both services; an existing role that is a superuser, is
+  `NOLOGIN`, does not *inherit* its parent, or belongs to both parents. "Inherit", not "is a
+  member of": a membership granted `WITH INHERIT FALSE`, or held by a `NOINHERIT` role, appears
+  in `pg_auth_members` and still carries neither the migrations' table grants nor the
+  `TO mpc_worker` policies, because both read the inherited sense. Belonging to both parents is
+  refused for the same reason two names could not be one role: an API login that reaches
+  `mpc_worker` takes migration 0177's permissive every-project queue policies with it.
+- **What the missing attribute does and does not buy.** `BYPASSRLS` binds the *current* role, not
+  the session, so a login that is a member of `mpc_worker` can still `SET ROLE mpc_worker` and
+  run as a role that carries it (migration 0012 creates `mpc_worker` `BYPASSRLS`). No application
+  code does, and `apps/scan-worker/test/scanner.test.ts` uses `SET ROLE mpc_worker` deliberately
+  to exercise the bypassing case. Taking the attribute off the login therefore changes what a
+  stolen credential reaches by default, not what it could reach at all; closing that would mean
+  `GRANT mpc_worker TO <login> WITH SET FALSE`, which is a separate change with test fallout.
 
 login-roles requires each password to be at least 32 characters. That checks length only, not
 randomness — a 32-character phrase passes and is still guessable — so generate each one with
@@ -943,8 +1004,9 @@ The scan worker does not require BYPASSRLS. It resolves its service token's subj
 start, then runs queue leasing, failure/attempt updates and backlog reads inside
 transaction-local `withActor` contexts as that subject; its live `scan_service` binding
 decides which uploads it reaches. Each queue statement names that reach explicitly
-(`core.actor_project_ids()`) as well as relying on RLS, because the deployed worker login
-bypasses RLS for the jobs and anchor workers. Object reads, antivirus scans and API reports run after
+(`core.actor_project_ids()`) as well as relying on RLS, because the deployed worker login also
+carries the jobs and anchor workers' every-project queue policies (migrations 0176 and 0177).
+Object reads, antivirus scans and API reports run after
 the lease transaction closes; the API still owns scan-result state transitions and
 service-token authorization.
 

@@ -689,8 +689,9 @@ overlay is explicitly outside the anchored content and cannot change an old cont
 
 The existing jobs worker can read the required assessment inputs and insert immutable
 snapshots and audit events. It gains no authority to edit claims, manual facts, policies,
-approvals or published versions. Because the worker bypasses RLS, every project-specific
-input query must also constrain the project explicitly; jurisdiction profiles are Registry
+approvals or published versions. Because the worker's permissive queue policies (0177) let it
+read across projects, every project-specific input query must also constrain the project
+explicitly; jurisdiction profiles are Registry
 definitions with consecutive versions, and a regression test covers the worker role's reads. Worker failures are
 reported and retried; request-time health checks prevent an overdue sweep from hiding an
 expired or revoked evidence basis.

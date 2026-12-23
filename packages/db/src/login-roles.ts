@@ -22,8 +22,9 @@ export type { ConnectingRole } from "./connecting-role.js";
  * **The plaintext password never reaches the server.** Only a SCRAM-SHA-256 verifier computed
  * here is sent, which the server stores as is. Sending the password itself — even as a bound
  * parameter — puts it in the DB log as `DETAIL: parameters: $2 = '…'` whenever statement or
- * duration logging is on, and Aurora exports that log to CloudWatch. The worker login bypasses
- * RLS, so that would be an every-project credential in a widely read place.
+ * duration logging is on, and Aurora exports that log to CloudWatch. The worker login reads every
+ * project's queues through the policies of migration 0177, so that would be a far-reaching
+ * credential in a widely read place.
  *
  * Called over the migration connection: a superuser, or an admin holding what
  * `connectingRoleProblem` lists.
@@ -38,8 +39,99 @@ export class LoginRoleError extends Error {
   readonly code = "LOGIN_ROLE_INVALID";
 }
 
-const APP_LOGIN = "mpc_app_login";
-const WORKER_LOGIN = "mpc_worker_login";
+/**
+ * The login role names, which an environment may change.
+ *
+ * The *parent* roles are not configurable: `mpc_app` and `mpc_worker` are created by the
+ * migrations and named in their grants, so they are part of the schema. The members that
+ * connect are not — a database whose roles were made by some other tool already has its own
+ * names for them, and `API_DATABASE_ROLE`/`WORKER_DATABASE_ROLE` in `cdk/lib/config.ts` let a
+ * deploy say so. Those two settings used to narrow the synth-time check only, while this file
+ * could create nothing but the pair below; an environment that set them got a deploy that
+ * checked for roles nothing here would ever make.
+ */
+export interface LoginRoleNames {
+  readonly app: string;
+  readonly worker: string;
+}
+
+export const DEFAULT_LOGIN_ROLE_NAMES: LoginRoleNames = {
+  app: "mpc_app_login",
+  worker: "mpc_worker_login",
+};
+
+/**
+ * Unquoted PostgreSQL identifiers, which is all this file will interpolate.
+ *
+ * Role names reach `CREATE ROLE`, `GRANT`, `ALTER ROLE ... NOBYPASSRLS` and
+ * `ALTER ROLE ... PASSWORD` as text, because none of those accepts a bound parameter for an
+ * identifier. While the names were two constants their shape was a fact of the type; now that a
+ * deploy chooses them it has to be a checked one. Lower case only, because an unquoted
+ * identifier is folded to lower case by the server and a name that does not survive that would
+ * silently address a different role; 63 bytes is `NAMEDATALEN - 1`, past which the server
+ * truncates — same problem.
+ */
+const ROLE_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
+
+/**
+ * A checked name as a quoted identifier.
+ *
+ * `ROLE_NAME` already guarantees no `"` can appear, so this adds no escaping question; it is
+ * here because an unquoted identifier may not be a reserved word. `CREATE ROLE select LOGIN`
+ * is a syntax error, and a name an environment is allowed to choose should not have a list of
+ * forbidden words that changes with the server version. Quoting makes every name the regex
+ * accepts usable, and since the regex is lower-case only, `"name"` addresses exactly the role
+ * unquoted `name` folds to.
+ */
+function quoted(name: string): string {
+  return `"${name}"`;
+}
+
+/** The role name, or a `LoginRoleError` naming what is wrong with it. */
+export function checkedRoleName(role: string, what: string): string {
+  if (!ROLE_NAME.test(role)) {
+    throw new LoginRoleError(
+      `${what} is not a usable role name: ${JSON.stringify(role)}. Lower-case ASCII letters, ` +
+        "digits and underscores, starting with a letter or underscore, at most 63 characters.",
+    );
+  }
+  return role;
+}
+
+/**
+ * The NOLOGIN parents migrations 0002 and 0012 create and grant to. They belong to the schema,
+ * are never created here, and may not be named as a login role in either position: the run skips
+ * creation for a role that already exists, so naming one would put a password on a privileged
+ * parent and report success, while the DSN that then tries to connect as it is refused for being
+ * NOLOGIN.
+ */
+const PARENT_ROLES = ["mpc_app", "mpc_worker"] as const;
+
+/** Both names, checked, and refused when they are the same role or one of the fixed parents. */
+export function checkedLoginRoleNames(names: LoginRoleNames): LoginRoleNames {
+  const app = checkedRoleName(names.app, "The application login role");
+  const worker = checkedRoleName(names.worker, "The worker login role");
+  for (const [what, name] of [
+    ["application", app],
+    ["worker", worker],
+  ] as const) {
+    if ((PARENT_ROLES as readonly string[]).includes(name)) {
+      throw new LoginRoleError(
+        `The ${what} login role is ${JSON.stringify(name)}, which is one of the parent roles ` +
+          `the migrations create (${PARENT_ROLES.join(", ")}). Those hold the grants and are ` +
+          "NOLOGIN by design; name a member that connects instead.",
+      );
+    }
+  }
+  if (app === worker) {
+    throw new LoginRoleError(
+      `The application and worker login roles are both ${JSON.stringify(app)}. They need ` +
+        "different passwords and different privileges (the worker inherits mpc_worker, the " +
+        "application mpc_app), so one role cannot be both.",
+    );
+  }
+  return { app, worker };
+}
 
 /**
  * The shortest password accepted. The security of a logged or leaked verifier rests on this: a
@@ -81,42 +173,232 @@ export function scramSha256Verifier(
 /**
  * `ALTER ROLE ... PASSWORD` does not accept parameter binding, so the verifier is embedded as a
  * literal. It can hold only base64 characters, `$`, `:` and digits — no quote can appear — and
- * the regex makes that a checked fact rather than an assumption. Role names are the constants
- * above (the parameter type admits nothing else), so there is no identifier-injection path.
+ * the regex makes that a checked fact rather than an assumption. The role name is checked the
+ * same way, by `checkedRoleName`, which admits no quote either, so there is no
+ * identifier-injection path on that side.
  */
-export function alterRolePasswordStatement(
-  role: typeof APP_LOGIN | typeof WORKER_LOGIN,
-  verifier: string,
-): string {
+export function alterRolePasswordStatement(role: string, verifier: string): string {
+  const name = checkedRoleName(role, "The login role");
   if (!SCRAM_VERIFIER.test(verifier)) {
     throw new LoginRoleError("Refusing to embed a malformed SCRAM verifier");
   }
-  return `ALTER ROLE ${role} WITH PASSWORD '${verifier}'`;
+  return `ALTER ROLE ${quoted(name)} WITH PASSWORD '${verifier}'`;
 }
 
-/** Each login role and the NOLOGIN role it is created into. */
-const LOGIN_ROLES = [
-  [APP_LOGIN, "mpc_app"],
-  [WORKER_LOGIN, "mpc_worker"],
-] as const;
+/**
+ * Each login role and the NOLOGIN role it is created into.
+ *
+ * The parents come from the migrations, so they are fixed; only the members vary.
+ */
+export function loginRolePairs(
+  names: LoginRoleNames = DEFAULT_LOGIN_ROLE_NAMES,
+): readonly (readonly [string, string])[] {
+  const checked = checkedLoginRoleNames(names);
+  return [
+    [checked.app, PARENT_ROLES[0]],
+    [checked.worker, PARENT_ROLES[1]],
+  ];
+}
+
+/** A service DSN and the login role the deploy expects it to connect as. */
+export interface LoginRoleDsns {
+  readonly app: string;
+  readonly worker: string;
+}
+
+/**
+ * The passwords the two login roles must end up with, read out of the DSNs the services will use.
+ *
+ * The deploy already holds those DSNs — the pipeline writes them into each service's secret — so
+ * taking the passwords from there rather than from a second pair of variables leaves one source
+ * of truth. Two sources can disagree, and the way they disagree is silent: the roles get one
+ * password, the services connect with another, and the failure arrives as `password
+ * authentication failed` on a container that was fine before the deploy.
+ *
+ * Two things are checked before any password is read, because both of them end with this run
+ * setting a password on a role it should not have touched and reporting success.
+ *
+ * **The role.** Checked here as well as at synth (`cdk/lib/service-support.ts`). Synth sees what
+ * the environment says; this sees what the run is about to act on, in the task that will act on
+ * it. A DSN naming some other role — the database owner, say — would otherwise have the run reset
+ * *that* role's password while leaving the login the services use unmade.
+ *
+ * **The target.** The DSN has to address the same host, port and database as the admin connection
+ * this run is using. The role names default to the same two strings in every environment, so a
+ * DSN copied from another one passes every other check: a development `API_DATABASE_URL` pasted
+ * into production names `mpc_app_login`, carries a long password, and would install a credential
+ * known to development operators on the production role — while the API itself still connects to
+ * development. Nothing later would report it.
+ *
+ * Host comparison is exact apart from case. A cluster reached through an alias has to be written
+ * as the endpoint the task itself connects to; there is no bypass, because a bypass is what the
+ * copied DSN would use.
+ */
+export function loginPasswordsFromDsns(
+  dsns: LoginRoleDsns,
+  names: LoginRoleNames = DEFAULT_LOGIN_ROLE_NAMES,
+  adminUrl?: string,
+): LoginRolePasswords {
+  const checked = checkedLoginRoleNames(names);
+  /** `postgres://` carries no port when it is the default. Compare what each DSN means, not says. */
+  const target = (url: URL) => ({
+    host: url.hostname.toLowerCase(),
+    port: url.port === "" ? "5432" : url.port,
+    database: decodeURIComponent(url.pathname.replace(/^\//, "")),
+  });
+  const parse = (dsn: string, variable: string): URL => {
+    try {
+      return new URL(dsn);
+    } catch {
+      throw new LoginRoleError(
+        `${variable} is not a valid URL. A raw '%' or '#' in the password has to be ` +
+          "percent-encoded — '%' as '%25', '#' as '%23'. The value is not shown.",
+      );
+    }
+  };
+  // Undefined only in a hand-run that passes no admin DSN; the deploy always passes one.
+  const admin = adminUrl === undefined ? undefined : target(parse(adminUrl, "DATABASE_URL"));
+  const read = (dsn: string, variable: string, expected: string): string => {
+    const url = parse(dsn, variable);
+    // Never quotes the username. A DSN written without the colon that separates it from the
+    // password puts the whole credential in this field, and this message reaches the deploy log.
+    if (decodeURIComponent(url.username) !== expected) {
+      throw new LoginRoleError(
+        `${variable} does not connect as ${JSON.stringify(expected)}, the role this run creates. ` +
+          "Setting the password of a role the services do not use would leave them unable to " +
+          "connect. Correct the DSN's user, or name the role the services use in " +
+          `${variable.startsWith("API") ? "API" : "WORKER"}_DATABASE_ROLE. The DSN is not shown.`,
+      );
+    }
+    if (admin !== undefined) {
+      const mine = target(url);
+      // Host, port and database are not credentials, so naming them is what makes this
+      // diagnosable — it is exactly the difference between the two environments.
+      for (const field of ["host", "port", "database"] as const) {
+        if (mine[field] !== admin[field]) {
+          throw new LoginRoleError(
+            `${variable} addresses ${field} ${JSON.stringify(mine[field])}, but this run is ` +
+              `connected to ${JSON.stringify(admin[field])}. The login role names are the same ` +
+              "in every environment, so a DSN copied from another one would otherwise pass every " +
+              "other check and set this database's role to that environment's password. Point " +
+              "the DSN at the database being migrated, writing the endpoint the task connects " +
+              "to rather than an alias of it.",
+          );
+        }
+      }
+    }
+    if (url.password === "") {
+      throw new LoginRoleError(
+        `${variable} carries no password. The login roles authenticate with one, so the DSN has ` +
+          "to hold it. Generate one with `openssl rand -hex 32`. The value is not shown.",
+      );
+    }
+    return decodeURIComponent(url.password);
+  };
+  return {
+    appPassword: read(dsns.app, "API_DATABASE_URL", checked.app),
+    workerPassword: read(dsns.worker, "WORKER_DATABASE_URL", checked.worker),
+  };
+}
 
 const GRANTED_SCHEMAS = ["core", "chain", "audit"] as const;
 
-/** Before 16 only a superuser may set BYPASSRLS on another role. */
+/**
+ * The ADMIN OPTION rules below are those of the PG16 role-administration change; before 16 a
+ * CREATEROLE role could administer any non-superuser role and these checks would not describe it.
+ */
 const NON_SUPERUSER_MIN_SERVER_VERSION = 160000;
 
-/** What the connecting role holds over the objects this run touches. Read only for a non-superuser. */
+/** What the connecting role holds over the objects this run touches, and what those roles are. */
 export interface LoginRoleGrants {
-  /** Per login role: whether it exists, ADMIN OPTION on it, and ADMIN OPTION on its parent. */
+  /**
+   * Per login role: whether it exists, ADMIN OPTION on it and on its parent, and — for one that
+   * already exists — what it is. A role this run did not create is not known to be a member of
+   * the parent whose grants the deploy expects, nor to be ordinary: `isSuper`, `canLogin`,
+   * `inheritsParent` and `inheritsForeignParent` are read so `loginRoleProblem` can refuse one
+   * that is not.
+   */
   readonly roles: readonly {
     readonly role: string;
     readonly parent: string;
     readonly exists: boolean;
     readonly adminOnRole: boolean;
     readonly adminOnParent: boolean;
+    readonly bypassRls: boolean;
+    readonly isSuper: boolean;
+    readonly canLogin: boolean;
+    /**
+     * Whether the parent's privileges are the role's own, without `SET ROLE`.
+     *
+     * `USAGE`, not `MEMBER`. A membership granted `WITH INHERIT FALSE`, or held by a `NOINHERIT`
+     * role, is a membership that carries nothing: table GRANTs and RLS policy role matching
+     * (`TO mpc_worker`) both read the inherited sense, so such a login has neither the
+     * migrations' grants nor 0176/0177's policies.
+     */
+    readonly inheritsParent: boolean;
+    /**
+     * The other login role's parent, when this role belongs to it too — `MEMBER`, so a
+     * `SET ROLE` away counts as much as inheritance. Null when it does not.
+     */
+    readonly inheritsForeignParent: string | null;
   }[];
   /** Schemas on which the role cannot grant USAGE. */
   readonly schemasWithoutGrantOption: readonly string[];
+}
+
+/**
+ * Why an existing role must not be used as a login role, or null if all of them may be.
+ *
+ * Separate from `connectingRoleProblem`, which asks what the *admin* may do: these are facts
+ * about the roles being handed the deploy's credentials, and they hold however privileged the
+ * connection is. A superuser bootstrap is exactly the case where nothing else would notice.
+ *
+ * A role this run creates is a fresh `LOGIN` member of the right parent by construction. One that
+ * already exists was made by something else, and four shapes have to be refused rather than
+ * given a password:
+ * - a superuser, which is exempt from every policy — the bypass this run deliberately does not
+ *   grant, arriving by another door, and one `ALTER ROLE ... NOBYPASSRLS` cannot take away;
+ * - a `NOLOGIN` role, which the deploy's DSN can never connect as — the run would report success
+ *   and the failure would surface far from its cause;
+ * - a role that does not *inherit* its parent, which has none of the grants migrations 0002 and
+ *   0012 wrote, so every query it makes fails on privileges the preflight said were in place;
+ * - a role that belongs to the *other* login's parent as well as its own. `checkedLoginRoleNames`
+ *   refuses `app === worker` because the two sit on opposite sides of the RLS boundary, but two
+ *   distinct names reproduce that hazard exactly when one role is in both: an API login that
+ *   reaches mpc_worker takes 0177's permissive `TO mpc_worker ... USING (true)` policies with it
+ *   and reads every project's rows whatever the request actor is.
+ */
+export function loginRoleProblem(grants: LoginRoleGrants): string | null {
+  const refusals: string[] = [];
+  for (const entry of grants.roles) {
+    if (!entry.exists) continue;
+    if (entry.isSuper) {
+      refusals.push(
+        `${entry.role} is a superuser, so it is exempt from every row-level security policy ` +
+          "and no attribute this run clears would bind it",
+      );
+    }
+    if (!entry.canLogin) {
+      refusals.push(`${entry.role} is NOLOGIN, so nothing could connect as it`);
+    }
+    if (!entry.inheritsParent) {
+      refusals.push(
+        `${entry.role} does not inherit ${entry.parent} — it is either not a member or a member ` +
+          "WITH INHERIT FALSE, so it holds none of the grants the migrations wrote for it",
+      );
+    }
+    if (entry.inheritsForeignParent !== null) {
+      refusals.push(
+        `${entry.role} also belongs to ${entry.inheritsForeignParent}, the other login's parent, ` +
+          "so it would hold both sides of the RLS boundary at once",
+      );
+    }
+  }
+  if (refusals.length === 0) return null;
+  return (
+    `Refusing to hand the deploy's credentials to a role that is not what it must be: ` +
+    `${refusals.join("; ")}. Drop or correct the role, or name a different one.`
+  );
 }
 
 /**
@@ -125,12 +407,14 @@ export interface LoginRoleGrants {
  * A superuser can do everything. Otherwise PostgreSQL 16+ asks for (checked on 17; the rules are
  * those of the PG16 role-administration change):
  * - CREATEROLE, to create or alter roles at all;
- * - BYPASSRLS itself, to give BYPASSRLS to the worker login (before 16, superuser only);
  * - ADMIN OPTION on an existing login role, to change its password or attributes — a role created
  *   in this run grants it to its creator automatically;
  * - ADMIN OPTION on `mpc_app`/`mpc_worker` for `CREATE ROLE ... IN ROLE`; membership alone is
  *   refused;
- * - USAGE WITH GRANT OPTION (or ownership) on core, chain and audit.
+ * - USAGE WITH GRANT OPTION (or ownership) on core, chain and audit;
+ * - BYPASSRLS itself, but only to *clear* it from a login role that still carries it. Neither
+ *   login role is created with it, so a first run never needs it. Asking for it unconditionally
+ *   is what shut this run out of Aurora, whose master role is NOSUPERUSER without BYPASSRLS.
  *
  * The run is a single transaction, so a late failure would roll back anyway; checking first gives
  * one message naming every missing privilege instead of a bare permission error. Aurora's admin
@@ -146,20 +430,23 @@ export function connectingRoleProblem(
   const missing: string[] = [];
   if (!(role.serverVersionNum >= NON_SUPERUSER_MIN_SERVER_VERSION)) {
     missing.push(
-      `PostgreSQL 16 or later (server_version_num is ${role.serverVersionNum}); before 16 only a ` +
-        `superuser can grant BYPASSRLS to ${WORKER_LOGIN}`,
+      `PostgreSQL 16 or later (server_version_num is ${role.serverVersionNum}); before 16 a ` +
+        "non-superuser cannot administer these roles under the rules this run checks",
     );
   }
   if (!role.rolcreaterole) missing.push("the CREATEROLE attribute");
-  if (!role.rolbypassrls) {
-    missing.push(`the BYPASSRLS attribute, needed to grant BYPASSRLS to ${WORKER_LOGIN}`);
-  }
   for (const entry of grants?.roles ?? []) {
     if (entry.exists && !entry.adminOnRole) {
       missing.push(`ADMIN OPTION on ${entry.role}, needed to reset its password`);
     }
     if (!entry.exists && !entry.adminOnParent) {
       missing.push(`ADMIN OPTION on ${entry.parent}, needed to create ${entry.role} in it`);
+    }
+    if (entry.bypassRls && !role.rolbypassrls) {
+      missing.push(
+        `the BYPASSRLS attribute, needed to clear BYPASSRLS from ${entry.role}, which still ` +
+          "carries it",
+      );
     }
   }
   if (grants && grants.schemasWithoutGrantOption.length > 0) {
@@ -185,18 +472,47 @@ export function connectingRoleProblem(
  */
 export async function readLoginRoleGrants(
   tx: postgres.TransactionSql,
-  loginRoles: readonly (readonly [string, string])[] = LOGIN_ROLES,
+  loginRoles: readonly (readonly [string, string])[] = loginRolePairs(),
   schemas: readonly string[] = GRANTED_SCHEMAS,
 ): Promise<LoginRoleGrants> {
   const roles = [];
   for (const [role, parent] of loginRoles) {
-    const [row] = await tx<{ exists: boolean; admin_on_role: boolean; admin_on_parent: boolean }[]>`
+    // The parents of the *other* pairs. A login that reaches one of these holds the other side of
+    // the RLS boundary as well as its own; `MEMBER`, not `USAGE`, because `SET ROLE` is enough to
+    // pick those privileges up and nothing stops the application from issuing it.
+    const foreignParents = [
+      ...new Set(loginRoles.filter(([, other]) => other !== parent).map(([, other]) => other)),
+    ];
+    const [row] = await tx<
+      {
+        exists: boolean;
+        admin_on_role: boolean;
+        admin_on_parent: boolean;
+        bypass_rls: boolean;
+        is_super: boolean;
+        can_login: boolean;
+        inherits_parent: boolean;
+        inherits_foreign_parent: string | null;
+      }[]
+    >`
       SELECT
         r.oid IS NOT NULL AS exists,
         CASE WHEN r.oid IS NULL THEN false
              ELSE pg_has_role(current_user, r.oid, 'MEMBER WITH ADMIN OPTION') END AS admin_on_role,
         CASE WHEN p.oid IS NULL THEN false
-             ELSE pg_has_role(current_user, p.oid, 'MEMBER WITH ADMIN OPTION') END AS admin_on_parent
+             ELSE pg_has_role(current_user, p.oid, 'MEMBER WITH ADMIN OPTION') END AS admin_on_parent,
+        COALESCE(r.rolbypassrls, false) AS bypass_rls,
+        COALESCE(r.rolsuper, false) AS is_super,
+        COALESCE(r.rolcanlogin, false) AS can_login,
+        CASE WHEN r.oid IS NULL OR p.oid IS NULL THEN false
+             ELSE pg_has_role(r.oid, p.oid, 'USAGE') END AS inherits_parent,
+        CASE WHEN r.oid IS NULL THEN NULL ELSE (
+          SELECT f.rolname FROM pg_roles f
+          WHERE f.rolname = ANY(${foreignParents}::text[])
+            AND pg_has_role(r.oid, f.oid, 'MEMBER')
+          ORDER BY f.rolname
+          LIMIT 1
+        ) END AS inherits_foreign_parent
       FROM (SELECT 1) AS one
       LEFT JOIN pg_roles r ON r.rolname = ${role}
       LEFT JOIN pg_roles p ON p.rolname = ${parent}
@@ -207,6 +523,11 @@ export async function readLoginRoleGrants(
       exists: row!.exists,
       adminOnRole: row!.admin_on_role,
       adminOnParent: row!.admin_on_parent,
+      bypassRls: row!.bypass_rls,
+      isSuper: row!.is_super,
+      canLogin: row!.can_login,
+      inheritsParent: row!.inherits_parent,
+      inheritsForeignParent: row!.inherits_foreign_parent,
     });
   }
   const lacking = await tx<{ nspname: string }[]>`
@@ -244,8 +565,8 @@ export interface StatementLogSettings {
  * Whether the run may go ahead with these settings in effect, and what to warn about if so.
  *
  * The `ALTER ROLE ... PASSWORD` statements carry SCRAM verifiers. A verifier is not the
- * password, but it allows an offline guessing attack, and the worker login bypasses RLS — so a
- * run whose statements would be logged stops before changing anything. A statement is logged
+ * password, but it allows an offline guessing attack, and the worker login reads every project's
+ * queues — so a run whose statements would be logged stops before changing anything. A statement is logged
  * with its text by `log_statement` ddl/mod/all (`mod` includes DDL), by any
  * `log_min_duration_statement` threshold (0 or more: a slow run is logged too), by sampled
  * duration logging (`log_min_duration_sample` 0 or more with a nonzero `log_statement_sample_rate`),
@@ -408,6 +729,8 @@ async function readStatementLogSettings(
 
 export interface LoginRolesResult {
   readonly created: string[];
+  /** Login roles that still carried BYPASSRLS from an earlier deploy and had it cleared. */
+  readonly clearedBypassRls: string[];
   /** Safe to print: setting names and values, never a password or verifier. */
   readonly warnings: readonly string[];
 }
@@ -415,7 +738,11 @@ export interface LoginRolesResult {
 export async function ensureLoginRoles(
   sql: postgres.Sql,
   passwords: LoginRolePasswords,
+  names: LoginRoleNames = DEFAULT_LOGIN_ROLE_NAMES,
 ): Promise<LoginRolesResult> {
+  // Before any password work, so a bad name fails on the name rather than somewhere downstream.
+  const { app: appLogin, worker: workerLogin } = checkedLoginRoleNames(names);
+
   for (const [name, value] of [
     ["appPassword", passwords.appPassword],
     ["workerPassword", passwords.workerPassword],
@@ -432,16 +759,18 @@ export async function ensureLoginRoles(
   }
 
   // Built before touching the DB, so a refused password leaves both roles as they were.
-  const plan = LOGIN_ROLES.map(([role, parent]) => [
+  const pairs = loginRolePairs({ app: appLogin, worker: workerLogin });
+  const plan = pairs.map(([role, parent]) => [
     role,
     parent,
     alterRolePasswordStatement(
       role,
-      scramSha256Verifier(role === APP_LOGIN ? passwords.appPassword : passwords.workerPassword),
+      scramSha256Verifier(role === appLogin ? passwords.appPassword : passwords.workerPassword),
     ),
   ] as const);
 
   const created: string[] = [];
+  const clearedBypassRls: string[] = [];
   let warnings: readonly string[] = [];
 
   /**
@@ -458,8 +787,12 @@ export async function ensureLoginRoles(
    */
   await sql.begin(async (tx) => {
     const connecting = await readConnectingRole(tx);
-    const grants = connecting?.rolsuper ? undefined : await readLoginRoleGrants(tx);
-    const problem = connectingRoleProblem(connecting, grants);
+    // Read for every connection, superuser included. What the admin may do is one question and
+    // `connectingRoleProblem` short-circuits it for a superuser; what the roles themselves *are*
+    // is another, and a superuser bootstrap is precisely the run where nothing else would notice
+    // a login that is a superuser, cannot log in, or belongs to no parent.
+    const grants = await readLoginRoleGrants(tx, pairs);
+    const problem = connectingRoleProblem(connecting, grants) ?? loginRoleProblem(grants);
     if (problem) throw new LoginRoleError(problem);
 
     const refused: string[] = [];
@@ -479,23 +812,38 @@ export async function ensureLoginRoles(
     warnings = logging.warnings;
 
     for (const [role, parent] of plan) {
-      const existing = await tx<{ rolname: string }[]>`
-        SELECT rolname FROM pg_roles WHERE rolname = ${role}
+      const existing = await tx<{ bypass_rls: boolean }[]>`
+        SELECT rolbypassrls AS bypass_rls FROM pg_roles WHERE rolname = ${role}
       `;
       if (existing.length === 0) {
         // No password yet: the role cannot log in until the statement below, in this transaction.
-        await tx.unsafe(`CREATE ROLE ${role} LOGIN IN ROLE ${parent}`);
+        // Neither login role names BYPASSRLS, so both are created NOBYPASSRLS — and naming the
+        // attribute at all, even to turn it off, is what a non-superuser needs to hold it for.
+        await tx.unsafe(`CREATE ROLE ${quoted(role)} LOGIN IN ROLE ${quoted(parent)}`);
         created.push(role);
+      } else if (existing[0]!.bypass_rls) {
+        // Left over from a deploy that created the worker login BYPASSRLS. Neither worker reaches
+        // a row through that attribute: the jobs worker runs without a request actor and reads
+        // through the permissive mpc_worker policies of migration 0177, and the scan worker sets
+        // an actor for every statement (`withActor`) and filters on `core.actor_project_ids()`
+        // itself. Both have regressions that assert `rolbypassrls` is false. Clearing it needs
+        // BYPASSRLS on the connecting role, which `connectingRoleProblem` has already demanded
+        // for exactly this case.
+        //
+        // This takes the attribute off the login, not off everything it can become: BYPASSRLS
+        // binds the current role, and `SET ROLE mpc_worker` reaches a role that still has it
+        // (migration 0012). What changes is what the credential does by default. Closing the
+        // `SET ROLE` route means `GRANT ... WITH SET FALSE` on the membership, which the scan
+        // worker's own tests use (`scanner.test.ts` sets the role deliberately), so it belongs
+        // in a change of its own.
+        await tx.unsafe(`ALTER ROLE ${quoted(role)} NOBYPASSRLS`);
+        clearedBypassRls.push(role);
       }
     }
 
     await tx.unsafe(
-      `GRANT USAGE ON SCHEMA ${GRANTED_SCHEMAS.join(", ")} TO ${APP_LOGIN}, ${WORKER_LOGIN}`,
+      `GRANT USAGE ON SCHEMA ${GRANTED_SCHEMAS.join(", ")} TO ${quoted(appLogin)}, ${quoted(workerLogin)}`,
     );
-
-    // The worker is a system process that spans every project (0012). It bypasses RLS, but the bypass
-    // is limited to the privileges granted to mpc_worker.
-    await tx.unsafe(`ALTER ROLE ${WORKER_LOGIN} BYPASSRLS`);
 
     // The statements that carry verifiers come last, once everything else succeeded, and cannot
     // time out: a failing statement may be logged with its text (`log_min_error_statement`).
@@ -505,5 +853,5 @@ export async function ensureLoginRoles(
     for (const [, , setPassword] of plan) await tx.unsafe(setPassword);
   });
 
-  return { created, warnings };
+  return { created, clearedBypassRls, warnings };
 }
