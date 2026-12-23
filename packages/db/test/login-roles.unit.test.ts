@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   alterRolePasswordStatement,
+  checkedLoginRoleNames,
+  checkedRoleName,
   connectingRoleProblem,
+  DEFAULT_LOGIN_ROLE_NAMES,
   LoginRoleError,
+  loginPasswordsFromDsns,
+  loginRolePairs,
+  loginRoleProblem,
   scramSha256Verifier,
   statementLoggingDecision,
 } from "../src/login-roles.js";
@@ -37,7 +43,7 @@ describe("login role SCRAM verifier", () => {
     const awkward = "a'b\"c\\d$e";
     const statement = alterRolePasswordStatement("mpc_app_login", scramSha256Verifier(awkward));
 
-    expect(statement).toMatch(/^ALTER ROLE mpc_app_login WITH PASSWORD 'SCRAM-SHA-256\$[^']+'$/);
+    expect(statement).toMatch(/^ALTER ROLE "mpc_app_login" WITH PASSWORD 'SCRAM-SHA-256\$[^']+'$/);
     expect(statement).not.toContain(awkward);
   });
 
@@ -62,15 +68,42 @@ describe("login role preflight", () => {
     rolcreaterole: true,
     serverVersionNum: 160004,
   };
-  const grants = (overrides: { adminOnRole?: boolean; adminOnParent?: boolean; exists?: boolean } = {}) => ({
+  const grants = (
+    overrides: {
+      adminOnRole?: boolean;
+      adminOnParent?: boolean;
+      exists?: boolean;
+      bypassRls?: boolean;
+      isSuper?: boolean;
+      canLogin?: boolean;
+      inheritsParent?: boolean;
+      inheritsForeignParent?: string | null;
+    } = {},
+  ) => ({
     roles: [
-      { role: "mpc_app_login", parent: "mpc_app", exists: true, adminOnRole: true, adminOnParent: false },
+      {
+        role: "mpc_app_login",
+        parent: "mpc_app",
+        exists: true,
+        adminOnRole: true,
+        adminOnParent: false,
+        bypassRls: false,
+        isSuper: false,
+        canLogin: true,
+        inheritsParent: true,
+        inheritsForeignParent: null,
+      },
       {
         role: "mpc_worker_login",
         parent: "mpc_worker",
         exists: true,
         adminOnRole: true,
         adminOnParent: false,
+        bypassRls: false,
+        isSuper: false,
+        canLogin: true,
+        inheritsParent: true,
+        inheritsForeignParent: null,
         ...overrides,
       },
     ],
@@ -91,10 +124,26 @@ describe("login role preflight", () => {
     ).toBeNull();
   });
 
+  // Aurora's master role is NOSUPERUSER and holds no BYPASSRLS. Neither login role is created
+  // with the attribute, so wanting it was what shut the run out of a managed cluster.
+  it("accepts an admin without BYPASSRLS when no login role carries it", () => {
+    expect(connectingRoleProblem({ ...admin, rolbypassrls: false }, grants())).toBeNull();
+    expect(
+      connectingRoleProblem(
+        { ...admin, rolbypassrls: false },
+        grants({ exists: false, adminOnRole: false, adminOnParent: true }),
+      ),
+    ).toBeNull();
+  });
+
   it.each([
     [{ serverVersionNum: 150008 }, undefined, "PostgreSQL 16 or later (server_version_num is 150008)"],
     [{ rolcreaterole: false }, undefined, "CREATEROLE"],
-    [{ rolbypassrls: false }, undefined, "BYPASSRLS attribute, needed to grant BYPASSRLS to mpc_worker_login"],
+    [
+      { rolbypassrls: false },
+      { bypassRls: true },
+      "BYPASSRLS attribute, needed to clear BYPASSRLS from mpc_worker_login, which still carries it",
+    ],
     [{}, { adminOnRole: false }, "ADMIN OPTION on mpc_worker_login, needed to reset its password"],
     [{}, { exists: false, adminOnRole: false }, "ADMIN OPTION on mpc_worker, needed to create mpc_worker_login"],
   ] as const)("names a missing privilege: %j %j", (role, grant, expected) => {
@@ -219,5 +268,365 @@ describe("statement logging decision", () => {
     for (const level of ["fatal", "panic"]) {
       expect(statementLoggingDecision({ ...off, logMinErrorStatement: level }).warnings).toEqual([]);
     }
+  });
+});
+
+/**
+ * Role names an environment supplies.
+ *
+ * These names used to be two module constants, so their shape was guaranteed by the type and
+ * `alterRolePasswordStatement` could interpolate them without a thought. A deploy chooses them
+ * now, and PostgreSQL accepts no bound parameter where an identifier goes, so the guarantee has
+ * to come from a check. These pin that check down — and that the parents, which migration 0012
+ * grants to, are not up for configuration.
+ */
+describe("login role names", () => {
+  it("keeps the documented defaults", () => {
+    expect(DEFAULT_LOGIN_ROLE_NAMES).toEqual({ app: "mpc_app_login", worker: "mpc_worker_login" });
+  });
+
+  it("pairs each login role with the parent its grants come from", () => {
+    expect(loginRolePairs()).toEqual([
+      ["mpc_app_login", "mpc_app"],
+      ["mpc_worker_login", "mpc_worker"],
+    ]);
+    // The members change; the parents are the schema's and do not.
+    expect(loginRolePairs({ app: "registry_app", worker: "registry_worker" })).toEqual([
+      ["registry_app", "mpc_app"],
+      ["registry_worker", "mpc_worker"],
+    ]);
+  });
+
+  it("refuses anything that could break out of an identifier", () => {
+    const hostile = [
+      'x"; DROP ROLE mpc_app_login; --',
+      "x; ALTER ROLE mpc_app_login BYPASSRLS",
+      "mpc app login",
+      "mpc_app_login'",
+      'mpc_app_login"',
+      "mpc-app-login",
+      "mpc_app_login\nALTER ROLE mpc_worker_login SUPERUSER",
+      "",
+      "1_leading_digit",
+      // Folded to lower case unquoted, so it would address a different role than it names.
+      "MPC_APP_LOGIN",
+      // NAMEDATALEN - 1 is 63; the server truncates past it, silently hitting another role.
+      `a${"b".repeat(63)}`,
+    ];
+    for (const name of hostile) {
+      expect(() => checkedRoleName(name, "The login role"), name).toThrow(LoginRoleError);
+      expect(() => alterRolePasswordStatement(name, scramSha256Verifier("pencil")), name).toThrow(
+        LoginRoleError,
+      );
+    }
+  });
+
+  it("accepts a plain lower-case identifier, up to the length limit", () => {
+    for (const name of ["mpc_registry_prd", "_x", "a", "r2d2", `a${"b".repeat(62)}`]) {
+      expect(checkedRoleName(name, "The login role")).toBe(name);
+    }
+  });
+
+  it("refuses one role doing both jobs", () => {
+    // The two logins inherit different parents — mpc_worker's every-project queue grants against
+    // mpc_app's actor-scoped ones — and hold different passwords, so one role cannot be both.
+    expect(() => checkedLoginRoleNames({ app: "same_role", worker: "same_role" })).toThrow(
+      LoginRoleError,
+    );
+    expect(() => checkedLoginRoleNames({ app: "app_role", worker: "worker_role" })).not.toThrow();
+  });
+
+  // The run skips creation for a role that already exists, so a parent named here would be given
+  // a password and reported as ready, while the DSN connecting as it is refused for being NOLOGIN.
+  it("refuses a fixed parent role in either position", () => {
+    for (const parent of ["mpc_app", "mpc_worker"]) {
+      expect(() => checkedLoginRoleNames({ app: parent, worker: "worker_role" }), parent).toThrow(
+        LoginRoleError,
+      );
+      expect(() => checkedLoginRoleNames({ app: "app_role", worker: parent }), parent).toThrow(
+        LoginRoleError,
+      );
+      expect(() => loginRolePairs({ app: "app_role", worker: parent }), parent).toThrow(
+        LoginRoleError,
+      );
+    }
+  });
+
+  it("names the configured worker role in the privilege message", () => {
+    const problem = connectingRoleProblem(
+      { rolsuper: false, rolbypassrls: false, rolcreaterole: true, serverVersionNum: 170000 },
+      {
+        roles: [
+          {
+            role: "registry_worker",
+            parent: "mpc_worker",
+            exists: true,
+            adminOnRole: true,
+            adminOnParent: true,
+            bypassRls: true,
+            isSuper: false,
+            canLogin: true,
+            inheritsParent: true,
+            inheritsForeignParent: null,
+          },
+        ],
+        schemasWithoutGrantOption: [],
+      },
+    );
+
+    expect(problem).toContain("clear BYPASSRLS from registry_worker");
+    expect(problem).not.toContain("mpc_worker_login");
+  });
+});
+
+/**
+ * What an existing role has to be before it is handed the deploy's credentials.
+ *
+ * These hold whatever the connecting role is: a superuser bootstrap is exactly the run where
+ * nothing else would notice that the name points at a role the deploy cannot use.
+ */
+describe("existing login role shape", () => {
+  const entry = (overrides: Record<string, unknown> = {}) => ({
+    role: "registry_app",
+    parent: "mpc_app",
+    exists: true,
+    adminOnRole: true,
+    adminOnParent: true,
+    bypassRls: false,
+    isSuper: false,
+    canLogin: true,
+    inheritsParent: true,
+    inheritsForeignParent: null,
+    ...overrides,
+  });
+  const grants = (overrides: Record<string, unknown> = {}) => ({
+    roles: [entry(overrides)],
+    schemasWithoutGrantOption: [],
+  });
+
+  it("accepts an ordinary member of its parent", () => {
+    expect(loginRoleProblem(grants())).toBeNull();
+  });
+
+  it("says nothing about a role this run will create", () => {
+    // Nothing exists to inspect, and what the run creates is a LOGIN member by construction.
+    expect(
+      loginRoleProblem(grants({ exists: false, canLogin: false, inheritsParent: false })),
+    ).toBeNull();
+  });
+
+  it.each([
+    [{ isSuper: true }, "is a superuser"],
+    [{ canLogin: false }, "is NOLOGIN, so nothing could connect as it"],
+    [{ inheritsParent: false }, "does not inherit mpc_app"],
+    [{ inheritsForeignParent: "mpc_worker" }, "also belongs to mpc_worker, the other login's parent"],
+  ])("refuses an existing role that %j", (override, expected) => {
+    const problem = loginRoleProblem(grants(override));
+    expect(problem).toContain("registry_app");
+    expect(problem).toContain(expected);
+  });
+
+  // The reviewer's case: a former worker login, still BYPASSRLS, named as the API's role. The
+  // attribute is cleared rather than refused, so this reports no problem and the run takes it off.
+  it("leaves a stale BYPASSRLS to the run that clears it", () => {
+    expect(loginRoleProblem(grants({ bypassRls: true }))).toBeNull();
+  });
+});
+
+describe("reserved words as role names", () => {
+  // `CREATE ROLE select LOGIN` is a syntax error, so every identifier is quoted. The regex
+  // forbids `"`, so quoting cannot be broken out of, and lower-case-only names mean a quoted
+  // identifier addresses exactly the role the unquoted form would have folded to.
+  it("accepts a reserved word and quotes it", () => {
+    for (const name of ["select", "user", "table", "grant"]) {
+      expect(checkedRoleName(name, "The login role")).toBe(name);
+      expect(alterRolePasswordStatement(name, scramSha256Verifier("pencil"))).toContain(
+        `ALTER ROLE "${name}" WITH PASSWORD `,
+      );
+    }
+  });
+});
+
+/**
+ * The passwords the deploy's login-roles step uses, read out of the DSNs the services connect
+ * with (`docker/migrate-task.sh`). One source of truth: a second pair of password variables could
+ * disagree with the DSNs, and the disagreement would only show up as a service that can no longer
+ * authenticate after a deploy that reported success.
+ */
+describe("login role passwords from the service DSNs", () => {
+  const APP = "a".repeat(32);
+  const WORKER = "w".repeat(32);
+  const dsns = (app = APP, worker = WORKER) => ({
+    app: `postgres://mpc_app_login:${app}@db.internal:5432/mpc_registry?sslmode=require`,
+    worker: `postgres://mpc_worker_login:${worker}@db.internal:5432/mpc_registry?sslmode=require`,
+  });
+
+  it("reads each role's password from its own DSN", () => {
+    expect(loginPasswordsFromDsns(dsns())).toEqual({ appPassword: APP, workerPassword: WORKER });
+  });
+
+  // The DSN is a URL, so a password with URL-significant characters reaches it percent-encoded.
+  // The role has to be given the decoded value, or it would never match what `postgres()` sends.
+  it("decodes a percent-encoded password", () => {
+    const encoded = `${"p".repeat(28)}%25%23%2F%40`;
+    const { appPassword } = loginPasswordsFromDsns(dsns(encoded));
+    expect(appPassword).toBe(`${"p".repeat(28)}%#/@`);
+  });
+
+  it("uses the configured role names", () => {
+    const named = {
+      app: `postgres://registry_app:${APP}@db.internal:5432/mpc_registry_prd`,
+      worker: `postgres://registry_worker:${WORKER}@db.internal:5432/mpc_registry_prd`,
+    };
+    expect(loginPasswordsFromDsns(named, { app: "registry_app", worker: "registry_worker" }))
+      .toEqual({ appPassword: APP, workerPassword: WORKER });
+  });
+
+  /**
+   * The production deploy that prompted this step failed exactly here: WORKER_DATABASE_URL named
+   * the database owner. Resetting that role's password would have "succeeded" while leaving the
+   * worker login unmade.
+   */
+  it("refuses a DSN that connects as another role, without quoting it", () => {
+    const wrong = {
+      app: `postgres://mpc_registry_prd:${APP}@db.internal:5432/mpc_registry`,
+      worker: dsns().worker,
+    };
+    expect(() => loginPasswordsFromDsns(wrong)).toThrow(LoginRoleError);
+    expect(() => loginPasswordsFromDsns(wrong)).toThrow(
+      /API_DATABASE_URL does not connect as "mpc_app_login"/,
+    );
+    // The supplied user is not echoed: a DSN written without the colon puts the whole credential
+    // there, and this message reaches the deploy log.
+    expect(() => loginPasswordsFromDsns(wrong)).not.toThrow(/mpc_registry_prd/);
+  });
+
+  /**
+   * A DSN written without the colon between user and password. The URL parser reads the whole
+   * thing as the username, so the mismatch message is the one place the password could escape.
+   */
+  it("keeps a password out of the message when it lands in the username field", () => {
+    const run = () =>
+      loginPasswordsFromDsns({ app: `postgres://mpc_app_login${APP}@db.internal:5432/mpc_registry`, worker: dsns().worker });
+    expect(run).toThrow(LoginRoleError);
+    let message = "";
+    try { run(); } catch (error) { message = (error as Error).message; }
+    expect(message).toContain("API_DATABASE_URL does not connect as");
+    expect(message).not.toContain(APP);
+  });
+
+  it("refuses a DSN with no password at all", () => {
+    const none = { app: "postgres://mpc_app_login@db.internal:5432/mpc_registry", worker: dsns().worker };
+    expect(() => loginPasswordsFromDsns(none)).toThrow(/API_DATABASE_URL carries no password/);
+  });
+
+  it("refuses a DSN that is not a URL, and says how a raw % or # breaks it", () => {
+    const bad = { app: dsns().app, worker: "not a url" };
+    expect(() => loginPasswordsFromDsns(bad)).toThrow(/WORKER_DATABASE_URL is not a valid URL/);
+    expect(() => loginPasswordsFromDsns(bad)).toThrow(/'%' as '%25'/);
+  });
+
+  // Every message reaches the deploy log, which is why none of them may quote the value they
+  // were given.
+  it("never puts a password in its message", () => {
+    for (const broken of [
+      { app: `postgres://wrong_role:${APP}@db.internal:5432/x`, worker: dsns().worker },
+      { app: dsns().app, worker: `postgres://wrong_role:${WORKER}@db.internal:5432/x` },
+    ]) {
+      let message = "";
+      try {
+        loginPasswordsFromDsns(broken);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).not.toBe("");
+      expect(message).not.toContain(APP);
+      expect(message).not.toContain(WORKER);
+    }
+  });
+
+  // The name check runs on checked names, so a parent role or one name for both is refused here
+  // as everywhere else rather than quietly accepted from a DSN.
+  it("still refuses an impossible pair of role names", () => {
+    expect(() => loginPasswordsFromDsns(dsns(), { app: "mpc_app", worker: "mpc_worker_login" }))
+      .toThrow(LoginRoleError);
+  });
+
+  /**
+   * The reviewer's case, and the one the username check alone cannot catch: the login role names
+   * default to the same two strings in every environment, so a DSN copied from development names
+   * `mpc_app_login`, carries a long password, and would install a development credential on
+   * production while the API it belongs to still connects to development.
+   */
+  describe("against the database this run is connected to", () => {
+    const ADMIN = "postgres://postgres:admin-pw@prod.internal:5432/mpc_registry_prd?sslmode=require";
+    const prod = (role: string, password: string, host = "prod.internal", port = "5432", db = "mpc_registry_prd") =>
+      `postgres://${role}:${password}@${host}:${port}/${db}?sslmode=require`;
+    const pair = (app: string, worker: string) => ({ app, worker });
+
+    it("accepts DSNs addressing the same host, port and database", () => {
+      expect(
+        loginPasswordsFromDsns(
+          pair(prod("mpc_app_login", APP), prod("mpc_worker_login", WORKER)),
+          DEFAULT_LOGIN_ROLE_NAMES,
+          ADMIN,
+        ),
+      ).toEqual({ appPassword: APP, workerPassword: WORKER });
+    });
+
+    it.each([
+      ["host", prod("mpc_app_login", APP, "dev.internal"), /addresses host "dev\.internal"/],
+      ["port", prod("mpc_app_login", APP, "prod.internal", "6432"), /addresses port "6432"/],
+      ["database", prod("mpc_app_login", APP, "prod.internal", "5432", "mpc_registry"), /addresses database "mpc_registry"/],
+    ])("refuses a DSN from somewhere else: %s", (_what, dsn, expected) => {
+      const run = () => loginPasswordsFromDsns(pair(dsn, prod("mpc_worker_login", WORKER)), DEFAULT_LOGIN_ROLE_NAMES, ADMIN);
+      expect(run).toThrow(LoginRoleError);
+      expect(run).toThrow(expected);
+      // Host, port and database are not credentials; the password still must not appear.
+      let message = "";
+      try { run(); } catch (error) { message = (error as Error).message; }
+      expect(message).not.toContain(APP);
+    });
+
+    it("checks the worker DSN too, not only the API's", () => {
+      expect(() =>
+        loginPasswordsFromDsns(
+          pair(prod("mpc_app_login", APP), prod("mpc_worker_login", WORKER, "stg.internal")),
+          DEFAULT_LOGIN_ROLE_NAMES,
+          ADMIN,
+        ),
+      ).toThrow(/WORKER_DATABASE_URL addresses host "stg\.internal"/);
+    });
+
+    // postgres:// omits the port when it is the default, so the same target can be written two
+    // ways and both have to pass.
+    it("treats an omitted port as 5432 on either side", () => {
+      expect(
+        loginPasswordsFromDsns(
+          pair(
+            `postgres://mpc_app_login:${APP}@prod.internal/mpc_registry_prd`,
+            prod("mpc_worker_login", WORKER),
+          ),
+          DEFAULT_LOGIN_ROLE_NAMES,
+          "postgres://postgres:admin-pw@prod.internal/mpc_registry_prd",
+        ),
+      ).toEqual({ appPassword: APP, workerPassword: WORKER });
+    });
+
+    it("compares the host without regard to case", () => {
+      expect(
+        loginPasswordsFromDsns(
+          pair(prod("mpc_app_login", APP, "PROD.Internal"), prod("mpc_worker_login", WORKER)),
+          DEFAULT_LOGIN_ROLE_NAMES,
+          ADMIN,
+        ),
+      ).toEqual({ appPassword: APP, workerPassword: WORKER });
+    });
+
+    // A hand-run composing the DSNs itself has no admin DSN to compare against.
+    it("skips the comparison when no admin DSN is given", () => {
+      expect(loginPasswordsFromDsns(pair(prod("mpc_app_login", APP, "anywhere"), prod("mpc_worker_login", WORKER))))
+        .toEqual({ appPassword: APP, workerPassword: WORKER });
+    });
   });
 });

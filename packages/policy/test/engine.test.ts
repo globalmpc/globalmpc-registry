@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { checkGateDecision } from "@mpc/domain";
 import { assessmentHash, evaluateAssessment, type AssessmentInput, type RequirementFacts } from "../src/engine.js";
 import { explainRequirementResult } from "../src/explain.js";

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { runMigrations } from "../src/migrate.js";
 import { ensureLoginRoles, LoginRoleError, readLoginRoleGrants, setLocalIfPermitted } from "../src/login-roles.js";
@@ -128,7 +129,10 @@ describeDb("login role", () => {
       await traced.end();
     }
 
-    expect(sent.some((text) => text.includes("ALTER ROLE mpc_worker_login WITH PASSWORD"))).toBe(true);
+    // Quoted, so a name that is a reserved word is still a usable identifier.
+    expect(
+      sent.some((text) => text.includes(`ALTER ROLE "mpc_worker_login" WITH PASSWORD`)),
+    ).toBe(true);
     // Statement logging off for the run, including the text of a statement that fails.
     for (const setting of [
       "log_statement = 'none'",
@@ -144,7 +148,14 @@ describeDb("login role", () => {
     expect(await canConnect("mpc_worker_login", workerPassword)).toBe(true);
   });
 
-  it("only the worker role bypasses RLS", async () => {
+  /**
+   * Neither login role bypasses RLS. The worker reaches every project's queues through the
+   * permissive mpc_worker policies of migration 0177 and, in the scan worker, through an actor it
+   * sets for each statement — not through an attribute. Both workers have regressions that assert
+   * `rolbypassrls` is false (`apps/jobs-worker/test/helpers/isolated-db.ts`,
+   * `apps/scan-worker/test/scanner.test.ts`).
+   */
+  it("gives neither login role the BYPASSRLS attribute", async () => {
     await ensureLoginRoles(sql, { appPassword: pw("app-x"), workerPassword: pw("worker-x") });
 
     const rows = await sql<{ rolname: string; rolbypassrls: boolean }[]>`
@@ -155,7 +166,7 @@ describeDb("login role", () => {
 
     expect(rows).toEqual([
       { rolname: "mpc_app_login", rolbypassrls: false },
-      { rolname: "mpc_worker_login", rolbypassrls: true },
+      { rolname: "mpc_worker_login", rolbypassrls: false },
     ]);
   });
 
@@ -177,33 +188,72 @@ describeDb("login role", () => {
   });
 
   /**
-   * A role that can create and alter roles but cannot grant BYPASSRLS — the shape of an admin that
-   * is not a real superuser. It must stop before resetting either password, not halfway through.
+   * The shape of a managed cluster's master role: CREATEROLE, not a superuser, no BYPASSRLS.
+   * Aurora's `postgres` is exactly this. Nothing in the run needs the attribute now that neither
+   * login role is created with it, so this admin finishes the run; demanding it unconditionally
+   * is what shut the deploy out of the production cluster.
    */
-  it("refuses a connecting role without superuser or BYPASSRLS before changing anything", async () => {
+  it("completes as a CREATEROLE admin holding no BYPASSRLS", async () => {
     await ensureLoginRoles(sql, { appPassword: pw("kept-app"), workerPassword: pw("kept-worker") });
-    const admin = "t_login_roles_preflight";
-    await sql.unsafe(`DROP ROLE IF EXISTS ${admin}`);
-    await sql.unsafe(`CREATE ROLE ${admin} LOGIN PASSWORD 'preflight' CREATEROLE`);
-    await sql.unsafe(`GRANT mpc_app_login, mpc_worker_login TO ${admin} WITH ADMIN OPTION`);
-    const url = new URL(DATABASE_URL!);
-    url.username = admin;
-    url.password = "preflight";
-    const limited = postgres(url.toString(), { onnotice: () => {}, max: 1 });
-    try {
+
+    await asAdmin("CREATEROLE", FULL_ADMIN, async (limited) => {
+      const result = await ensureLoginRoles(limited, {
+        appPassword: pw("changed-app"),
+        workerPassword: pw("changed-worker"),
+      });
+      expect(result.clearedBypassRls).toEqual([]);
+    });
+
+    const rows = await sql<{ rolname: string; rolbypassrls: boolean }[]>`
+      SELECT rolname, rolbypassrls FROM pg_roles
+      WHERE rolname IN ('mpc_app_login', 'mpc_worker_login')
+      ORDER BY rolname
+    `;
+    expect(rows).toEqual([
+      { rolname: "mpc_app_login", rolbypassrls: false },
+      { rolname: "mpc_worker_login", rolbypassrls: false },
+    ]);
+    expect(await canConnect("mpc_worker_login", pw("changed-worker"))).toBe(true);
+  });
+
+  /**
+   * The one case that still wants the attribute: a login role left BYPASSRLS by an earlier deploy
+   * has to have it taken off, and PG16+ lets only a role holding BYPASSRLS do that. The preflight
+   * must say so before either password is reset, not fail halfway through.
+   */
+  it("refuses up front when a login role carries BYPASSRLS it cannot clear", async () => {
+    await ensureLoginRoles(sql, { appPassword: pw("kept-app"), workerPassword: pw("kept-worker") });
+    await sql.unsafe("ALTER ROLE mpc_worker_login BYPASSRLS");
+    const before = await storedPasswords();
+
+    await asAdmin("CREATEROLE", FULL_ADMIN, async (limited) => {
       await expect(
         ensureLoginRoles(limited, { appPassword: pw("changed-app"), workerPassword: pw("changed-worker") }),
-      ).rejects.toThrow(/lacks: the BYPASSRLS attribute, needed to grant BYPASSRLS to mpc_worker_login/);
-    } finally {
-      await limited.end();
-      await sql.unsafe(`DROP ROLE ${admin}`);
-    }
+      ).rejects.toThrow(/lacks: the BYPASSRLS attribute, needed to clear BYPASSRLS from mpc_worker_login/);
+    });
 
+    expect(await storedPasswords()).toEqual(before);
     expect(await canConnect("mpc_app_login", pw("kept-app"))).toBe(true);
-    expect(await canConnect("mpc_worker_login", pw("kept-worker"))).toBe(true);
     if (await passwordIsChecked()) {
       expect(await canConnect("mpc_app_login", pw("changed-app"))).toBe(false);
     }
+  });
+
+  /** An admin that does hold it takes the leftover attribute off and says which role it came from. */
+  it("clears BYPASSRLS left on a login role by an earlier deploy", async () => {
+    await ensureLoginRoles(sql, { appPassword: pw("kept-app"), workerPassword: pw("kept-worker") });
+    await sql.unsafe("ALTER ROLE mpc_worker_login BYPASSRLS");
+
+    const result = await ensureLoginRoles(sql, {
+      appPassword: pw("next-app"),
+      workerPassword: pw("next-worker"),
+    });
+
+    expect(result.clearedBypassRls).toEqual(["mpc_worker_login"]);
+    const [worker] = await sql<{ rolbypassrls: boolean }[]>`
+      SELECT rolbypassrls FROM pg_roles WHERE rolname = 'mpc_worker_login'
+    `;
+    expect(worker!.rolbypassrls).toBe(false);
   });
 
   const storedPasswords = () => sql<{ rolname: string; rolpassword: string }[]>`
@@ -387,7 +437,7 @@ describeDb("login role", () => {
     const [worker] = await sql<{ rolbypassrls: boolean }[]>`
       SELECT rolbypassrls FROM pg_roles WHERE rolname = 'mpc_worker_login'
     `;
-    expect(worker!.rolbypassrls).toBe(true);
+    expect(worker!.rolbypassrls).toBe(false);
   });
 
   /**
@@ -423,11 +473,26 @@ describeDb("login role", () => {
           ["core", "t_absent_schema"],
         ),
       );
+      // An absent role reads as absent on every field, including the three that describe what a
+      // role *is* — `loginRoleProblem` skips a role that does not exist, so false is the
+      // "nothing to say" answer rather than a claim about it.
+      const absent = { exists: false, adminOnRole: false, adminOnParent: false, bypassRls: false, isSuper: false, canLogin: false, inheritsParent: false, inheritsForeignParent: null };
       expect(grants).toEqual({
         roles: [
-          { role: "t_absent_login_role", parent: "t_absent_parent_role", exists: false, adminOnRole: false, adminOnParent: false },
-          { role: "t_absent_login_role_2", parent: "mpc_app", exists: false, adminOnRole: false, adminOnParent: false },
-          { role: "mpc_app_login", parent: "mpc_app", exists: true, adminOnRole: true, adminOnParent: false },
+          { role: "t_absent_login_role", parent: "t_absent_parent_role", ...absent },
+          { role: "t_absent_login_role_2", parent: "mpc_app", ...absent },
+          {
+            role: "mpc_app_login",
+            parent: "mpc_app",
+            exists: true,
+            adminOnRole: true,
+            adminOnParent: false,
+            bypassRls: false,
+            isSuper: false,
+            canLogin: true,
+            inheritsParent: true,
+            inheritsForeignParent: null,
+          },
         ],
         schemasWithoutGrantOption: ["t_absent_schema"],
       });
@@ -447,5 +512,138 @@ describeDb("login role", () => {
     await expect(
       ensureLoginRoles(sql, { appPassword: "", workerPassword: "worker" }),
     ).rejects.toThrow(LoginRoleError);
+  });
+
+  /**
+   * An environment whose roles are named by something else — a database created by a separate
+   * provisioning tool, say — gives those names here and in `API_DATABASE_ROLE`/
+   * `WORKER_DATABASE_ROLE`. What matters is that the roles really are made, really connect, and
+   * really land on the right side of the RLS boundary: each inherits its parent's grants, and
+   * neither is handed `BYPASSRLS`, whatever it is called.
+   */
+  it("creates roles under the names an environment chose, with the same privileges", async () => {
+    // Roles are cluster-global, so fixed names would collide with a leftover from a run that
+    // failed before its cleanup — and the cleanup would then drop a role this test did not make.
+    const suffix = randomUUID().replaceAll("-", "");
+    const app = `t_named_app_${suffix}`;
+    const worker = `t_named_worker_${suffix}`;
+    const madeHere: string[] = [];
+    try {
+      const { created } = await ensureLoginRoles(
+        sql,
+        { appPassword: pw("named-app"), workerPassword: pw("named-worker") },
+        { app, worker },
+      );
+      madeHere.push(...created);
+      expect(created).toEqual([app, worker]);
+
+      expect(await canConnect(app, pw("named-app"))).toBe(true);
+      expect(await canConnect(worker, pw("named-worker"))).toBe(true);
+
+      const [appRole] = await sql<{ rolbypassrls: boolean; rolsuper: boolean }[]>`
+        SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = ${app}
+      `;
+      const [workerRole] = await sql<{ rolbypassrls: boolean; rolsuper: boolean }[]>`
+        SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = ${worker}
+      `;
+      // Both stay subject to RLS. The worker spans every project through 0177's policies and the
+      // actor the scan worker sets, never through an attribute on its login.
+      expect(appRole).toEqual({ rolbypassrls: false, rolsuper: false });
+      expect(workerRole).toEqual({ rolbypassrls: false, rolsuper: false });
+
+      // Each is a member of the parent its grants come from, which is not configurable.
+      const members = await sql<{ rolname: string; parent: string }[]>`
+        SELECT r.rolname, p.rolname AS parent
+        FROM pg_auth_members m
+        JOIN pg_roles r ON r.oid = m.member
+        JOIN pg_roles p ON p.oid = m.roleid
+        WHERE r.rolname IN (${app}, ${worker})
+        ORDER BY r.rolname
+      `;
+      expect(members).toEqual([
+        { rolname: app, parent: "mpc_app" },
+        { rolname: worker, parent: "mpc_worker" },
+      ]);
+    } finally {
+      // Cluster-global, so they must not outlive this test — but only what this run created.
+      for (const role of madeHere) {
+        await sql.unsafe(`REASSIGN OWNED BY "${role}" TO CURRENT_USER`).catch(() => {});
+        await sql.unsafe(`DROP OWNED BY "${role}"`).catch(() => {});
+        await sql.unsafe(`DROP ROLE IF EXISTS "${role}"`).catch(() => {});
+      }
+    }
+  });
+
+  /**
+   * What an existing role has to be before it is handed the deploy's credentials. These run as
+   * the superuser/owner connection on purpose: that is the case where no privilege error would
+   * surface and the run would report success over a role the deploy cannot actually use.
+   */
+  it.each([
+    {
+      what: "is not a member of its parent",
+      create: (role: string) => [`CREATE ROLE "${role}" LOGIN PASSWORD 'outsider'`],
+      message: /does not inherit mpc_app/,
+    },
+    {
+      what: "cannot log in",
+      create: (role: string) => [`CREATE ROLE "${role}" NOLOGIN IN ROLE mpc_app`],
+      message: /is NOLOGIN/,
+    },
+    {
+      // Membership without inheritance. `pg_auth_members` lists it exactly as an ordinary
+      // membership, and `pg_has_role(..., 'MEMBER')` says yes, but the role holds none of the
+      // parent's table grants and matches none of its RLS policies until it issues `SET ROLE`.
+      // Only the `USAGE` sense tells the two apart.
+      what: "is a member of its parent WITH INHERIT FALSE",
+      create: (role: string) => [
+        `CREATE ROLE "${role}" LOGIN PASSWORD 'outsider'`,
+        `GRANT mpc_app TO "${role}" WITH INHERIT FALSE`,
+      ],
+      message: /does not inherit mpc_app/,
+    },
+    {
+      // Two distinct names still put one role on both sides of the boundary: an API login that
+      // reaches mpc_worker picks up migration 0177's permissive every-project queue policies.
+      what: "belongs to the other login's parent as well as its own",
+      create: (role: string) => [`CREATE ROLE "${role}" LOGIN IN ROLE mpc_app, mpc_worker`],
+      message: /also belongs to mpc_worker, the other login's parent/,
+    },
+  ])("refuses an existing role that $what, changing no password", async ({ create, message }) => {
+    await ensureLoginRoles(sql, { appPassword: pw("kept-app"), workerPassword: pw("kept-worker") });
+    const before = await storedPasswords();
+    const role = `t_unusable_${randomUUID().replaceAll("-", "")}`;
+    for (const statement of create(role)) await sql.unsafe(statement);
+    try {
+      await expect(
+        ensureLoginRoles(
+          sql,
+          { appPassword: pw("changed-app"), workerPassword: pw("changed-worker") },
+          { app: role, worker: "mpc_worker_login" },
+        ),
+      ).rejects.toThrow(message);
+      expect(await storedPasswords()).toEqual(before);
+    } finally {
+      await sql.unsafe(`DROP ROLE IF EXISTS "${role}"`).catch(() => {});
+    }
+  });
+
+  it("refuses a role name that is not a plain identifier, before touching the database", async () => {
+    await ensureLoginRoles(sql, { appPassword: pw("kept-app"), workerPassword: pw("kept-worker") });
+    const before = await storedPasswords();
+
+    await expect(
+      ensureLoginRoles(
+        sql,
+        { appPassword: pw("next-app"), workerPassword: pw("next-worker") },
+        { app: "x; ALTER ROLE mpc_app_login BYPASSRLS", worker: "mpc_worker_login" },
+      ),
+    ).rejects.toThrow(LoginRoleError);
+
+    expect(await storedPasswords()).toEqual(before);
+    const [appRole] = await sql<{ rolbypassrls: boolean }[]>`
+      SELECT rolbypassrls FROM pg_roles WHERE rolname = 'mpc_app_login'
+    `;
+    expect(appRole!.rolbypassrls).toBe(false);
   });
 });

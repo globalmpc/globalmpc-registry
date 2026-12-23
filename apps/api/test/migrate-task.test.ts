@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 /**
- * The CDK migration task's program, `docker/migrate-task.sh`: migrate → bootstrap (only with
- * BOOTSTRAP_EMAIL) → register the scan worker's token.
+ * The CDK migration task's program, `docker/migrate-task.sh`: migrate → login roles (only with
+ * both service DSNs) → bootstrap (only with BOOTSTRAP_EMAIL) → register the scan worker's
+ * token.
  *
  * Run as the task runs it, with `/bin/sh`, against a stand-in `node` that records each step's
  * working directory, arguments and environment, and fails on request. What the steps themselves
@@ -18,6 +19,10 @@ const SCRIPT = fileURLToPath(new URL("../../../docker/migrate-task.sh", import.m
 const EMAIL = "first.operator+deploy@example.test";
 const TOKEN = `mpcsvc_${"Q".repeat(43)}`;
 const PASSWORD = "db-password-not-for-logs";
+const APP_PASSWORD = "app-login-password-not-for-logs";
+const WORKER_PASSWORD = "worker-login-password-not-for-logs";
+const APP_DSN = `postgres://mpc_app_login:${APP_PASSWORD}@db.internal:5432/mpc_registry`;
+const WORKER_DSN = `postgres://mpc_worker_login:${WORKER_PASSWORD}@db.internal:5432/mpc_registry`;
 
 interface Step {
   readonly cwd: string;
@@ -171,6 +176,78 @@ describe("migration task program", () => {
       expect(output).toContain(`migrate-task: ${name} is empty`);
       expect(steps).toHaveLength(0);
       for (const secret of [EMAIL, TOKEN, PASSWORD]) expect(output).not.toContain(secret);
+    }
+  });
+
+  const dsnVars = { API_DATABASE_URL: APP_DSN, WORKER_DATABASE_URL: WORKER_DSN };
+
+  /**
+   * The step that replaces the manual `pnpm --filter @mpc/db login-roles` of cdk/README.md.
+   *
+   * After the migrations, because the parent roles and the granted schemas are their work; before
+   * bootstrap and the token, so a failure stops the deploy before the service stacks roll.
+   */
+  it("with both DSNs, creates the login roles after migrating and before the token", () => {
+    const { status, output, steps } = run(dsnVars);
+    expect(status).toBe(0);
+    expect(steps.map((step) => step.args)).toEqual([
+      "--import tsx src/cli.ts",
+      "--import tsx src/login-roles-cli.ts",
+      "--import tsx src/service-token-cli.ts ensure scan-worker scan_service scan_result",
+    ]);
+    const [migrate, loginRoles] = steps;
+    // Runs in packages/db, next to the migration, and with the admin DSN the migration used.
+    expect(loginRoles!.cwd).toBe(join(dir, "repo/packages/db"));
+    expect(loginRoles!.env.get("DATABASE_URL")).toBe(migrate!.env.get("DATABASE_URL"));
+    expect(loginRoles!.env.get("API_DATABASE_URL")).toBe(APP_DSN);
+    expect(loginRoles!.env.get("WORKER_DATABASE_URL")).toBe(WORKER_DSN);
+    expect(output).toContain('"msg":"migrate_task.login_roles.run"');
+    // The migration never sees either DSN, and neither does any later step.
+    expect(migrate!.env.has("API_DATABASE_URL")).toBe(false);
+    expect(migrate!.env.has("WORKER_DATABASE_URL")).toBe(false);
+    expect(steps[2]!.env.has("API_DATABASE_URL")).toBe(false);
+    expect(steps[2]!.env.has("WORKER_DATABASE_URL")).toBe(false);
+  });
+
+  it("without the DSNs, says the login roles were skipped and leaves them alone", () => {
+    const { status, output, steps } = run();
+    expect(status).toBe(0);
+    expect(steps.map((step) => step.args)).not.toContain("--import tsx src/login-roles-cli.ts");
+    expect(output).toContain('"msg":"migrate_task.login_roles.skipped"');
+  });
+
+  /**
+   * Half the input is a half-configured environment, not a request to skip: one role would be
+   * made and the other not, and the first service to start as the missing one would fail to
+   * connect long after the deploy reported success.
+   */
+  it.each([
+    ["WORKER_DATABASE_URL", { API_DATABASE_URL: APP_DSN }],
+    ["API_DATABASE_URL", { WORKER_DATABASE_URL: WORKER_DSN }],
+  ])("refuses one DSN without the other, naming %s, before running anything", (missing, only) => {
+    rmSync(calls, { recursive: true, force: true });
+    mkdirSync(calls);
+    const { status, output, steps } = run(only);
+    expect(status).toBe(1);
+    expect(output).toContain(`${missing} is empty`);
+    expect(steps).toHaveLength(0);
+  });
+
+  it("stops the deploy when the login roles fail, before bootstrap and the token", () => {
+    const { status, steps } = run({ ...dsnVars, ...bootstrapVars, FAKE_FAIL: "login-roles-cli.ts" });
+    expect(status).not.toBe(0);
+    expect(steps.map((step) => step.args)).toEqual([
+      "--import tsx src/cli.ts",
+      "--import tsx src/login-roles-cli.ts",
+    ]);
+  });
+
+  // Each DSN holds a login role's password, so it is held to the same rule as the other secrets.
+  it("never echoes a DSN or puts one on a command line", () => {
+    const { output, steps } = run({ ...dsnVars, ...bootstrapVars });
+    for (const secret of [APP_DSN, WORKER_DSN, APP_PASSWORD, WORKER_PASSWORD]) {
+      expect(output).not.toContain(secret);
+      for (const step of steps) expect(step.args).not.toContain(secret);
     }
   });
 });
