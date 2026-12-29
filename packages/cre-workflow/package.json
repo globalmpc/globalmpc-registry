@@ -14,7 +14,7 @@
     "@mpc/api-contract": "workspace:*",
     "@mpc/config": "workspace:*",
     "core-js-pure": "3.52.0",
-    "viem": "2.58.14",
+    "viem": "2.58.15",
     "zod": "4.6.7"
   },
   "files": [
