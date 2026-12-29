@@ -47,6 +47,7 @@ test.afterAll(closeMailbox);
 async function installWallets(
   page: Page,
   wallets: readonly FakeWallet[],
+  { existingWallet = true } = {},
 ): Promise<{ person: string; address: string; calls: string[] }> {
   const account = privateKeyToAccount(generatePrivateKey());
   const previous = privateKeyToAccount(generatePrivateKey());
@@ -55,8 +56,10 @@ async function installWallets(
   await database().begin(async tx => {
     await tx`INSERT INTO core.subjects(id,kind,display_name,email)
       VALUES (${subjectId},'person',${person},${demoEmail(person)})`;
-    await tx`INSERT INTO core.wallet_identities(id,subject_id,wallet_address,chain_id,assurance_level,bound_at)
-      VALUES (${randomUUID()},${subjectId},${previous.address.toLowerCase()},31337,'wallet_only',now())`;
+    if (existingWallet) {
+      await tx`INSERT INTO core.wallet_identities(id,subject_id,wallet_address,chain_id,assurance_level,bound_at)
+        VALUES (${randomUUID()},${subjectId},${previous.address.toLowerCase()},31337,'wallet_only',now())`;
+    }
   });
   const calls: string[] = [];
   await page.exposeFunction("__e2eWalletCall", (call: string) => {
@@ -112,7 +115,14 @@ async function installWallets(
                 chain = target();
                 return null;
               case "eth_signTypedData_v4": {
-                if (Number((JSON.parse(params?.[1] as string) as { domain: { chainId: unknown } }).domain.chainId) !== chain) {
+                const data = JSON.parse(params?.[1] as string) as {
+                  domain: { chainId: unknown };
+                  types: { EIP712Domain?: unknown };
+                };
+                if (!Array.isArray(data.types.EIP712Domain)) {
+                  throw fail("Invalid EIP-712 data: EIP712Domain type is required.", { code: -32602 });
+                }
+                if (Number(data.domain.chainId) !== chain) {
                   throw fail("Provided chainId must match the active chainId", { code: -32602 });
                 }
                 return (w["__e2eWalletSignTyped"] as (address: string, json: string) => Promise<string>)(String(params?.[0]), String(params?.[1]));
@@ -266,6 +276,17 @@ test.describe("a wallet is connected only to sign", () => {
  * replaces; disabling it without a replacement ends every session (AC-27).
  */
 test.describe("the account's one signing wallet", () => {
+  test("binds the first signing wallet with strict typed-data validation and retains it on reload", async ({ page }) => {
+    const { person, address } = await installWallets(page, [METAMASK], { existingWallet: false });
+    await connectAs(page, person, { wallet: false });
+    const section = await openWallets(page);
+    await expect(section.getByTestId("wallet-current")).toHaveCount(0);
+    await section.getByTestId("bind-wallet").click();
+    await expect(section.getByTestId("wallet-current")).toContainText(address, { ignoreCase: true });
+    await page.reload();
+    await expect(section.getByTestId("wallet-current")).toContainText(address, { ignoreCase: true });
+  });
+
   test("replace shows the wallet it replaces, signs nothing until confirmed, and keeps the session", async ({ page }) => {
     const { address, calls, person } = await installWallets(page, [METAMASK]);
     await connectAs(page, person, { wallet: false });

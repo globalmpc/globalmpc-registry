@@ -7,6 +7,7 @@
  */
 
 import type { SupportedChainId } from "@mpc/domain";
+import { getTypesForEIP712Domain } from "viem";
 
 /** Defines only the parts of an EIP-1193 provider that we use. */
 export interface Eip1193Provider {
@@ -299,21 +300,30 @@ export async function ensureChain(
 /**
  * EIP-712 typed data signature.
  *
- * Passes the server's structure as-is. Rebuilding it here can make what the user sees in the wallet
- * differ from what the server verifies — the most common way to lose track of what was
- * actually signed.
+ * Keep the server’s domain and message intact. Wallet RPC expects the domain type
+ * declaration explicitly, even when the server’s verifier infers it from the domain.
  */
 export async function signTypedDataWithWallet(
-  typedData: unknown,
+  typedData: {
+    domain: Record<string, unknown>;
+    types: Record<string, readonly { name: string; type: string }[]>;
+    primaryType: string;
+    message: Record<string, unknown>;
+  },
   address: string,
   provider = getInjectedProvider(),
 ): Promise<string> {
   if (!provider) throw new WalletError("No browser wallet is available", false);
 
   try {
+    const { domain, types } = typedData;
+    const walletData = {
+      ...typedData,
+      types: { EIP712Domain: getTypesForEIP712Domain({ domain }), ...types },
+    };
     return (await provider.request({
       method: "eth_signTypedData_v4",
-      params: [address, JSON.stringify(typedData)],
+      params: [address, JSON.stringify(walletData)],
     })) as string;
   } catch (caught) {
     throw toWalletError(caught, "Could not sign");
