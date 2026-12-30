@@ -99,7 +99,7 @@ jobs:
           name: coverage-reports
           path: coverage
       - name: Upload app coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           files: coverage/app/lcov.info
@@ -107,7 +107,7 @@ jobs:
           disable_search: true
           fail_ci_if_error: true
       - name: Upload contract coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           files: coverage/contracts/lcov.info
