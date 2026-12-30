@@ -1,3 +1,6 @@
+import { WALLET_BINDING_EIP712_TYPES, WALLET_BINDING_PURPOSE } from "@mpc/api-contract";
+import { hashTypedData, recoverTypedDataAddress } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureChain,
@@ -206,18 +209,57 @@ describe("ensureChain", () => {
 });
 
 describe("connection and signatures", () => {
-  it("normalizes approved accounts and sends signature parameters in wallet order", async () => {
+  const requestData = {
+    domain: { name: "MPC Wallet Binding", version: "1", chainId: 97, salt: `0x${"12".repeat(32)}` as const },
+    types: WALLET_BINDING_EIP712_TYPES,
+    primaryType: "WalletBinding" as const,
+    message: {
+      purpose: WALLET_BINDING_PURPOSE,
+      subjectId: `0x${"ab".repeat(32)}` as const,
+      wallet: "0x0000000000000000000000000000000000000001" as const,
+      chainId: 97n,
+      nonce: `0x${"34".repeat(32)}` as const,
+      issuedAt: 1n,
+      expiresAt: 301n,
+    },
+  };
+  const wireData = {
+    ...requestData,
+    message: { ...requestData.message, chainId: "97", issuedAt: "1", expiresAt: "301" },
+  };
+
+  it("declares the wallet RPC domain without changing what is signed on testnet", async () => {
     const { connectWallet, signTypedDataWithWallet } = await import("../src/lib/wallet.js");
-    const request = vi.fn().mockResolvedValueOnce(["0xABC"]).mockResolvedValueOnce("0xtyped");
-    use({ request });
-    expect(await connectWallet()).toBe("0xabc");
-    expect(
-      await signTypedDataWithWallet({ domain: { name: "MPC" } }, "0xabc"),
-    ).toBe("0xtyped");
-    expect(request).toHaveBeenNthCalledWith(2, {
-      method: "eth_signTypedData_v4",
-      params: ["0xabc", '{"domain":{"name":"MPC"}}'],
+    const account = privateKeyToAccount(generatePrivateKey());
+    const typedData = { ...wireData, message: { ...wireData.message, wallet: account.address } };
+    const request = vi.fn().mockResolvedValueOnce([account.address]).mockImplementationOnce(async ({ method, params }) => {
+      expect(method).toBe("eth_signTypedData_v4");
+      const [address, json] = params;
+      expect(address).toBe(account.address.toLowerCase());
+      const payload = JSON.parse(json);
+      expect(payload).toEqual({
+        ...typedData,
+        types: {
+          ...typedData.types,
+          EIP712Domain: [
+            { name: "name", type: "string" },
+            { name: "version", type: "string" },
+            { name: "chainId", type: "uint256" },
+            { name: "salt", type: "bytes32" },
+          ],
+        },
+      });
+      return account.signTypedData(payload);
     });
+    use({ request });
+    const address = await connectWallet();
+    const signature = await signTypedDataWithWallet(typedData, address) as `0x${string}`;
+    const verifier = { ...requestData, message: { ...requestData.message, wallet: account.address } };
+    expect(await recoverTypedDataAddress({ ...verifier, signature })).toBe(account.address);
+    const mainnet = { ...verifier, domain: { ...verifier.domain, chainId: 56 },
+      message: { ...verifier.message, chainId: 56n } };
+    expect(hashTypedData(mainnet)).not.toBe(hashTypedData(verifier));
+    expect(await recoverTypedDataAddress({ ...mainnet, signature })).not.toBe(account.address);
   });
   it("distinguishes empty accounts, explicit rejection and provider failure", async () => {
     const { connectWallet, signTypedDataWithWallet, currentChainId } = await import(
@@ -235,13 +277,13 @@ describe("connection and signatures", () => {
       rejectedByUser: true,
       code: 4001,
     });
-    await expect(signTypedDataWithWallet({}, "a")).rejects.toThrow("offline");
-    await expect(signTypedDataWithWallet({}, "a")).rejects.toThrow("failed");
+    await expect(signTypedDataWithWallet(wireData, "a")).rejects.toThrow("offline");
+    await expect(signTypedDataWithWallet(wireData, "a")).rejects.toThrow("failed");
     selectWallet(null);
     for (const operation of [
       () => connectWallet(),
       () => currentChainId(),
-      () => signTypedDataWithWallet({}, "a"),
+      () => signTypedDataWithWallet(wireData, "a"),
       () => switchChain(56),
     ])
       await expect(operation()).rejects.toThrow("No browser wallet");
