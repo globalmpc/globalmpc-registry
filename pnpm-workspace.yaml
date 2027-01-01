@@ -10,9 +10,12 @@ packageExtensions:
     peerDependencies:
       typescript: "6.0.3"
 
-# Keep viem on the patched ws release until it updates its exact dependency.
+# Keep WebSocket consumers on a patched ws 8 release.
 overrides:
-  "viem>ws": "8.23.1"
+  "ws@>=8.0.0 <8.23.4": "8.23.4"
+  "@reown/appkit>semver": "7.8.6"
+  "es-toolkit@1.44.0": "1.53.1"
+  "@reown/appkit-wallet@1.8.24>zod": "4.6.7"
 
 # GHSA-mrhx-c7xc-m3w5 (zod < 4.6.6: memory exhaustion from issue accumulation on large
 # arrays). The only vulnerable copy is zod 3.25.76, pinned by @chainlink/cre-sdk 1.25.0,

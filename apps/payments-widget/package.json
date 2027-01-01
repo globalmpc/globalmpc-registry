@@ -1,0 +1,21 @@
+{
+  "name": "@mpc/payments-widget",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node src/build.mjs",
+    "test:browser": "node --test test/browser.integration.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^6.0.0",
+    "@fontsource/jetbrains-mono": "^6.0.0",
+    "@fontsource/space-grotesk": "^6.0.0",
+    "@reown/appkit": "1.8.24",
+    "@reown/appkit-adapter-ethers": "1.8.24",
+    "esbuild": "0.28.2",
+    "ethers": "6.18.0"
+  }
+}

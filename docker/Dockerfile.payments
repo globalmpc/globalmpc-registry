@@ -1,0 +1,11 @@
+# syntax=docker/dockerfile:1
+FROM node:26.15.1-bookworm-slim
+WORKDIR /app
+ADD --checksum=sha256:90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b --chmod=0644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-root-ca.pem
+RUN npm install --global pnpm@10.33.0
+COPY --chmod=0644 package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages ./packages
+COPY apps ./apps
+RUN pnpm install --frozen-lockfile --prod --filter @mpc/payments-gateway... --filter @mpc/payments-relayer...
+RUN chmod -R a+rX packages apps
+USER node
