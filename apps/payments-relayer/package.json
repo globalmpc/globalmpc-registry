@@ -1,0 +1,1 @@
+{"name":"@mpc/payments-relayer","private":true,"type":"module","scripts":{"start":"node src/main.mjs"},"dependencies":{"@mpc/payments-core":"workspace:*","fastify":"5.12.10","viem":"2.58.15","zod":"4.6.7"}}

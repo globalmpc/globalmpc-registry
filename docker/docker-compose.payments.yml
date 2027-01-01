@@ -1,0 +1,57 @@
+services:
+  payments-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: ${PAYMENTS_DB_PASSWORD:?set PAYMENTS_DB_PASSWORD}
+    volumes:
+      - payments-db:/var/lib/postgresql/data
+      - ../packages/payments-core/db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U payments -d payments"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  payments-gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.payments
+    command: ["pnpm","--filter","@mpc/payments-gateway","start"]
+    environment:
+      HOST: 0.0.0.0
+      DATABASE_URL: ${PAYMENTS_DATABASE_URL:?set PAYMENTS_DATABASE_URL}
+      PAYMENTS_CONFIG_FILE: /run/payments/config.json
+      PAYMENTS_ENCRYPTION_KEY: ${PAYMENTS_ENCRYPTION_KEY:?set PAYMENTS_ENCRYPTION_KEY}
+      PAYMENTS_SESSION_KEY: ${PAYMENTS_SESSION_KEY:?set PAYMENTS_SESSION_KEY}
+    ports: ["127.0.0.1:4407:4407"]
+    volumes:
+      - ${PAYMENTS_CONFIG_FILE:?set PAYMENTS_CONFIG_FILE}:/run/payments/config.json:ro
+    depends_on:
+      payments-db: {condition: service_healthy}
+  payments-relayer:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.payments
+    command: ["pnpm","--filter","@mpc/payments-relayer","start"]
+    environment:
+      DATABASE_URL: ${PAYMENTS_DATABASE_URL:?set PAYMENTS_DATABASE_URL}
+      PAYMENTS_CONFIG_FILE: /run/payments/config.json
+      PAYMENTS_ENCRYPTION_KEY: ${PAYMENTS_ENCRYPTION_KEY:?set PAYMENTS_ENCRYPTION_KEY}
+      AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      PAYMENTS_ENABLE_TESTNET_SIGNER: ${PAYMENTS_ENABLE_TESTNET_SIGNER:-0}
+      PAYMENTS_TESTNET_SIGNING_KEY: ${PAYMENTS_TESTNET_SIGNING_KEY:-}
+    volumes:
+      - ${PAYMENTS_CONFIG_FILE:?set PAYMENTS_CONFIG_FILE}:/run/payments/config.json:ro
+    depends_on:
+      payments-db: {condition: service_healthy}
+  payments-widget:
+    image: nginx:1.28-alpine
+    profiles: ["payments-static"]
+    ports: ["127.0.0.1:4408:8080"]
+    volumes:
+      - ${PAYMENTS_WIDGET_ARTIFACT_DIR:-../apps/payments-widget/dist}/site:/usr/share/nginx/html:ro
+      - ${PAYMENTS_WIDGET_ARTIFACT_DIR:-../apps/payments-widget/dist}/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  payments-db:

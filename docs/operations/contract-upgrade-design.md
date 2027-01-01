@@ -48,13 +48,13 @@ configuration changes.
 | Status record ID | Configured CRE workflow | Registry version and its content hash persist across epochs. Sequence is scoped to the epoch | Check identity, epoch and signed time bounds before version and hash continuity. Apply ordering inside the epoch |
 | Report envelope | Configured CRE workflow | Status and batch writes are independent | Only the status and batch payload layouts are accepted |
 
-### 배치 확정 HTTP 트리거
+### HTTP trigger for batch finalization
 
-| 식별 범위 | 권한 | 고정 값과 가변 상태 | 입력과 판정 순서 |
+| Identity scope | Authority | Frozen and live values | Inputs and decision order |
 |---|---|---|---|
-| 테넌트의 배치 ID | Registry 확정 트랜잭션 | 배치 ID, 루트, 매니페스트 해시, 건수 및 스키마 버전 고정 | 확정된 배치만 실행 대상으로 사용 |
-| CRE 워크플로우와 Receiver 주소 | 허용된 HTTP 서명자와 온체인 Forwarder 및 워크플로우 | 보고서의 체인과 Receiver 고정, 허용된 워크플로우 epoch 가변 | 호출 권한, 도메인 및 epoch 검증 후 동일 배치 재시도 허용, 충돌 거절 |
-| 체인상의 배치와 트랜잭션 | Receiver 상태 및 체인의 최종성 | 배치 내용 고정, 트랜잭션 포함 및 최종성 상태 가변 | HTTP 접수 이후에도 온체인 기록과 최종성을 검증해야 확정 |
+| Batch ID within a tenant | Registry finalization transaction | Batch ID, root, manifest hash, count and schema version are fixed | Only finalized batches qualify for execution |
+| CRE workflow and Receiver address | Authorized HTTP signer, on-chain Forwarder and workflow | The report fixes the chain and Receiver. The allowed workflow epoch can change | Validate caller, domain and epoch before accepting identical retries. Reject conflicts |
+| On-chain batch and transaction | Receiver state and chain finality | Batch content is fixed. Inclusion and finality can change | After HTTP acceptance, verify the on-chain record and finality before confirming |
 
 | Governance identity | Authority | Frozen and live values | Input and priority |
 | --- | --- | --- | --- |

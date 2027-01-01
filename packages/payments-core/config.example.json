@@ -1,0 +1,21 @@
+{
+  "widgetOrigin": "http://127.0.0.1:4408",
+  "gatewayOrigin": "http://127.0.0.1:4407",
+  "chains": [{
+    "chainId": 97,
+    "version": 1,
+    "rpc": "https://bsc-testnet-rpc.publicnode.com",
+    "permit2": "0x000000000022d473030f116ddee9f6b43ac78ba3",
+    "megaFuel": "https://bsc-megafuel-testnet.nodereal.io/",
+    "relayer": "0x0000000000000000000000000000000000000001",
+    "maxGas": "400000",
+    "maxGasPrice": "5000000000",
+    "tokens": [{"address":"0xae13d989dac2f0debff460ac112a837c89baa7cd","symbol":"WBNB","decimals":18}]
+  }],
+  "services": [{
+    "id": "registry",
+    "name": "GlobalMPC Registry",
+    "apiKey": null,
+    "methods": [{"chainId":97,"token":"0xae13d989dac2f0debff460ac112a837c89baa7cd"}]
+  }]
+}

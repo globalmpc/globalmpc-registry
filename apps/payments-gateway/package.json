@@ -1,0 +1,1 @@
+{"name":"@mpc/payments-gateway","private":true,"type":"module","scripts":{"start":"node src/main.mjs"},"dependencies":{"@fastify/rate-limit":"11.3.1","@mpc/payments-core":"workspace:*","fastify":"5.12.10","viem":"2.58.15","zod":"4.6.7"}}

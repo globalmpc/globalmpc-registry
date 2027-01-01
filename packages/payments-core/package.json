@@ -1,0 +1,17 @@
+{
+  "name": "@mpc/payments-core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./config": "./src/config.mjs",
+    "./evm": "./src/evm.mjs",
+    "./signer": "./src/signer.mjs",
+    "./refund-challenge": "./src/refund-challenge.mjs",
+    "./client": "./src/client.mjs"
+  },
+  "dependencies": {
+    "postgres": "^4.3.0",
+    "viem": "2.58.15",
+    "zod": "4.6.7"
+  }
+}

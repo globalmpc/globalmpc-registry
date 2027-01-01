@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="gateway" content="GATEWAY_ORIGIN">
+<meta name="reown-project-id" content="REOWN_PROJECT_ID">
+<title>GlobalMPC Payments</title>
+<link rel="icon" href="/mpc-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/mpc-tokens.css">
+<link rel="stylesheet" href="/widget.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<main>
+<header class="brand"><img src="/mpc-mark.svg" width="28" height="28" alt=""><span class="wordmark">MPC</span><span class="product">Payments</span></header>
+<section class="card">
+<p id="merchant" class="merchant"></p>
+<h1 id="heading">Checkout</h1>
+<p id="description"></p>
+<div id="total" class="total" hidden><span id="totalLabel">Total</span><strong id="amount" class="amount"></strong></div>
+<dl id="facts" hidden>
+<div><dt>Network</dt><dd id="network"></dd></div>
+<div><dt id="destinationLabel">Recipient</dt><dd class="address-row">
+<span id="destination" class="address"></span>
+<button id="copyDestination" class="copy" type="button" aria-label="Copy recipient wallet address" hidden>Copy</button>
+</dd></div>
+<div id="refundSource" hidden><dt>Sending wallet</dt><dd class="address-row">
+<span id="source" class="address"></span>
+<button id="copySource" class="copy" type="button" aria-label="Copy refund sending wallet address" hidden>Copy</button>
+</dd></div>
+<div id="refundPayment" hidden><dt>Payment ID</dt><dd class="address-row">
+<span id="paymentId" class="address"></span>
+<button id="copyPayment" class="copy" type="button" aria-label="Copy original payment ID" hidden>Copy</button>
+</dd></div>
+<div><dt>Wallet</dt><dd class="address-row">
+<span id="account" class="address">Not connected</span>
+<button id="copyAccount" class="copy" type="button" aria-label="Copy connected wallet address" hidden>Copy</button>
+</dd></div>
+</dl>
+<p id="status" class="status" role="status" aria-live="polite">Loading checkout…</p>
+<p id="note" class="note"></p>
+<span id="copyStatus" class="visually-hidden" role="status"></span>
+<div class="actions">
+<button id="connect" type="button" class="primary" hidden>Connect wallet</button>
+<button id="manageWallet" type="button" hidden>Wallet settings</button>
+<button id="approve" type="button" class="primary" hidden>Approve token spending</button>
+<button id="send" type="button" class="primary" hidden>Sign payment</button>
+</div>
+<details id="recovery" hidden><summary>Verify an existing refund</summary>
+<label for="refundHash">Transaction hash</label><input id="refundHash" spellcheck="false" autocomplete="off">
+<button id="register" type="button">Verify transaction</button>
+</details>
+<button id="return" type="button" hidden>Return to merchant</button>
+</section>
+</main>
+</body>
+</html>

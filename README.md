@@ -180,6 +180,9 @@ restore and release rollback procedures.
 
 ## Next Steps
 
+- For a chain profile rollback, keep historical profiles in both Gateway and Relayer configuration and set `active: true` on the version that should accept new payments. Only one profile per chain can be active. When omitted, new payments use the highest configured version that has not been marked `active: false`.
+- For chain 31337 signing, run the Payments relayer on the same host as Anvil so the RPC uses loopback. The Payments Compose overlay supports testnet signing.
+- Payment deployment pauses new orders until the deployed signer passes its database and RPC checks. Existing payments, refunds, and webhooks remain available to the worker. A failed probe keeps new orders paused until deployment succeeds.
 - Complete staging validation and production configuration.
 - Validate the united RegistryStatusReceiver and canonical batch submission flow before BNB Smart Chain mainnet deployment.
 - Record the deployed address and verification link above.
